@@ -606,6 +606,9 @@ def harvest_sessions_batched(
     all_candidates: list[str] = []
     harvested_ids: list[str] = []
     failed_ids: list[tuple[str, str]] = []
+    # Full text of the first few distinct extract failures. failed_ids keeps
+    # only 120 chars for display; run records need the per-backend lines.
+    failure_errors: list[str] = []
     extract_input = 0
     extract_output = 0
     extract_ms = 0
@@ -648,6 +651,8 @@ def harvest_sessions_batched(
         except Exception as e:  # noqa: BLE001
             logger.warning("batched harvest: extract failed for %s — will retry next run", session_id)
             failed_ids.append((session_id, f"extract failed: {str(e)[:120]}"))
+            if len(failure_errors) < 3 and str(e)[:2000] not in failure_errors:
+                failure_errors.append(str(e)[:2000])
             _notify(session_id, None, int((time.monotonic() - started) * 1000), "failed")
             extracted_any = True  # a failed attempt still consumed rate budget
             continue  # not marked harvested
@@ -677,6 +682,7 @@ def harvest_sessions_batched(
             "chunks_processed": 0,
             "harvested_ids": harvested_ids,
             "failed_ids": failed_ids,
+            "failure_errors": failure_errors,
             "merge_ms": 0,  # no merge happened; must not read as a fast one
             "extract_ms": extract_ms,
         }
@@ -694,6 +700,7 @@ def harvest_sessions_batched(
     result["output_tokens"] = result.get("output_tokens", 0) + extract_output
     result["harvested_ids"] = harvested_ids
     result["failed_ids"] = failed_ids
+    result["failure_errors"] = failure_errors
     return result
 
 

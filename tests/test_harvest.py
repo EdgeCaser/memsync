@@ -1227,13 +1227,65 @@ class TestDiscoverSessions:
         )
         return path
 
-    def test_claude_first_then_codex(self, tmp_path):
-        claude = self._claude(tmp_path / "projects", "proj", "uuid-a")
+    def test_one_claude_and_one_codex_claude_leads(self, tmp_path):
+        claude = self._claude(tmp_path / "projects", "widget-factory", "uuid-a")
         codex = _write_rollout(tmp_path / "codex" / "2026/01/01" / _rollout_name("01"),
                                _INTERACTIVE_META, [_user("Widget question.")])
         found = discover_sessions([tmp_path / "projects"], [tmp_path / "codex"], {},
                                   include_grown=False)
         assert found == [claude, codex]
+
+    def _codex_sessions(self, tmp_path: Path, n: int) -> list[Path]:
+        return [
+            _write_rollout(tmp_path / "codex" / "2026/01/01" / _rollout_name(f"{i:02d}"),
+                           _INTERACTIVE_META, [_user("Widget question.")])
+            for i in range(n)
+        ]
+
+    def test_claude_and_codex_alternate(self, tmp_path):
+        root = tmp_path / "projects"
+        for c in "abc":
+            self._claude(root, "widget-factory", f"uuid-{c}")
+        self._codex_sessions(tmp_path, 2)
+        found = discover_sessions([root], [tmp_path / "codex"], {}, include_grown=False)
+        claude_order = list_sessions(root / "widget-factory")
+        codex_order = list_codex_sessions(tmp_path / "codex")
+        assert len(claude_order) == 3 and len(codex_order) == 2
+        assert found == [claude_order[0], codex_order[0], claude_order[1], codex_order[1],
+                         claude_order[2]]
+
+    def test_codex_not_starved_by_claude_backlog_over_cap(self, tmp_path):
+        root = tmp_path / "projects"
+        for i in range(10):
+            self._claude(root, "widget-factory", f"uuid-{i:02d}")
+        codex = set(self._codex_sessions(tmp_path, 2))
+        found = discover_sessions([root], [tmp_path / "codex"], {}, include_grown=False)
+        cap = 4
+        assert len(found) == 12
+        assert codex & set(found[:cap])
+
+    def test_claude_only_keeps_existing_order(self, tmp_path):
+        root = tmp_path / "projects"
+        for stem in ("uuid-a", "uuid-b", "uuid-c"):
+            self._claude(root, "widget-factory", stem)
+        found = discover_sessions([root], [], {}, include_grown=False)
+        assert found == list_sessions(root / "widget-factory")
+        assert len(found) == 3
+
+    def test_codex_only_keeps_existing_order(self, tmp_path):
+        self._codex_sessions(tmp_path, 3)
+        found = discover_sessions([], [tmp_path / "codex"], {}, include_grown=False)
+        assert found == list_codex_sessions(tmp_path / "codex")
+        assert len(found) == 3
+
+    def test_same_claude_stem_under_two_roots_is_returned_once(self, tmp_path):
+        self._claude(tmp_path / "p1", "widget-factory", "uuid-a")
+        self._claude(tmp_path / "p2", "widget-factory", "uuid-a")
+        self._codex_sessions(tmp_path, 1)
+        found = discover_sessions([tmp_path / "p1", tmp_path / "p2"], [tmp_path / "codex"],
+                                  {}, include_grown=False)
+        assert [p.stem for p in found].count("uuid-a") == 1
+        assert len(found) == 2
 
     def test_codex_subagents_are_not_discovered(self, tmp_path):
         _write_rollout(tmp_path / "codex" / _rollout_name("01"), _GUARDIAN_META, [])

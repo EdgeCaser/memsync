@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import difflib
+import json
 import logging
 import platform
 import shutil
@@ -33,6 +34,7 @@ from memsync.harvest import (
 from memsync.journal import list_prunable_journal, prune_journal
 from memsync.llm import LLMError
 from memsync.providers import all_providers, auto_detect, get_provider
+from memsync.runlog import RunRecord, commit_hook
 from memsync.sync import (
     harvest_memory_content,
     harvest_sessions_batched,
@@ -130,6 +132,7 @@ def _with_store_lock(
                         f"{label} skipped: could not bring the store up to date "
                         f"before writing ({exc}). Nothing was written."
                     )
+                    _run_fail(exc, error_class="StoreError")
                     if quiet:
                         logger.warning(message)
                     else:
@@ -137,6 +140,8 @@ def _with_store_lock(
                     return 1
             return action()
     except LockHeld as exc:
+        if _ACTIVE_RUN is not None:
+            _ACTIVE_RUN.skip(f"store lock held: {exc}")
         if quiet:
             logger.warning("%s: %s", label, exc)
         else:
@@ -156,6 +161,50 @@ def _print_instruction_targets(config: Config, prefix: str = "") -> None:
             print(f"{prefix}{label:<12} {target} ✓ (copy)")
         else:
             print(f"{prefix}{label:<12} {target} ✗ (not synced — run memsync init)")
+
+
+# The run record for the command currently executing, if it is one that records
+# runs (refresh, harvest --all / --auto). A module global rather than a
+# parameter because the sync outcome is only known in main(), after the command
+# function has returned, and threading a record through every return path of
+# those functions would touch all of them. main() finalizes it exactly once.
+_ACTIVE_RUN: RunRecord | None = None
+
+
+def _begin_run(command: str, memory_root: Path, source: str, config: Config) -> None:
+    global _ACTIVE_RUN
+    _ACTIVE_RUN = RunRecord(command, source, memory_root)
+    commit_hook(_ACTIVE_RUN, command, config.git_enabled, config.git_autosync)
+
+
+def _run_fail(
+    exc: BaseException | None = None,
+    reasons: list[str] | None = None,
+    error_class: str | None = None,
+) -> None:
+    if _ACTIVE_RUN is not None:
+        _ACTIVE_RUN.fail(exc, reasons=reasons, error_class=error_class)
+
+
+def _finalize_run(
+    code: int | None,
+    exc: BaseException | None = None,
+    sync_report: list[tuple[str, str]] | None = None,
+) -> None:
+    """Write the active run record. Never raises; clears the active run."""
+    global _ACTIVE_RUN
+    run, _ACTIVE_RUN = _ACTIVE_RUN, None
+    if run is None:
+        return
+    try:
+        if exc is not None and not run.failed:
+            run.fail(exc)
+        elif code and not run.failed:
+            run.fail(reasons=[f"exit code {code}"])
+        run.sync_report = sync_report or []
+    except Exception:  # noqa: BLE001
+        logger.exception("could not finalize run record")
+    run.finish()
 
 
 def _scheduled_harvest_config(config: Config) -> Config:
@@ -452,6 +501,7 @@ def cmd_refresh(args: argparse.Namespace, config: Config) -> int:
     if memory_root is None:
         return code
 
+    _begin_run("refresh", memory_root, "manual", config)
     return _with_store_lock(
         config,
         memory_root,
@@ -511,6 +561,7 @@ def _cmd_refresh_locked(args: argparse.Namespace, config: Config) -> int:
     try:
         result = refresh_memory_content(notes, current_memory, config, current_cold)
     except LLMError as e:
+        _run_fail(e)
         print(f"\nError: LLM request failed: {e}", file=sys.stderr)
         return 5
 
@@ -555,6 +606,10 @@ def _cmd_refresh_locked(args: argparse.Namespace, config: Config) -> int:
             "Memory file was NOT updated. Try reducing your notes or memory file size.",
             file=sys.stderr,
         )
+        _run_fail(
+            reasons=["LLM response truncated (hit max_tokens)"],
+            error_class="TruncatedResponse",
+        )
         return 5
 
     if result.get("malformed"):
@@ -565,11 +620,21 @@ def _cmd_refresh_locked(args: argparse.Namespace, config: Config) -> int:
             file=sys.stderr,
         )
         print(result["updated_content"], file=sys.stderr)
+        _run_fail(
+            reasons=[
+                "LLM response malformed: does not look like a memory file "
+                "(missing leading # or <!--)"
+            ],
+            error_class="MalformedResponse",
+        )
         return 6
 
     if not result["changed"]:
         print("no changes.")
         return 0
+
+    if _ACTIVE_RUN is not None:
+        _ACTIVE_RUN.changed = True
 
     # Backup then write hot layer
     backup_path = backup(global_memory, memory_root / "backups")
@@ -631,11 +696,14 @@ def _harvest_all(
     stale = getattr(
         getattr(config, "daemon", None), "harvest_lock_stale_seconds", DEFAULT_STALE_SECONDS
     )
+    _begin_run("harvest", memory_root, "auto" if args.auto else "manual", config)
     try:
         with store_lock(memory_root, stale):
             return _harvest_all_locked(args, config, memory_root, global_memory)
     except LockHeld as exc:
-        msg = f"Another harvest is running on {exc.host} (pid {exc.pid}); skipping this run."
+        if _ACTIVE_RUN is not None:
+            _ACTIVE_RUN.skip(f"store lock held: {exc}")
+        msg =f"Another harvest is running on {exc.host} (pid {exc.pid}); skipping this run."
         if args.auto:
             logger.warning("harvest: %s", exc)
         else:
@@ -679,6 +747,7 @@ def _harvest_all_locked(
     try:
         harvested = load_harvested_index(memory_root)
     except HarvestIndexError as e:
+        _run_fail(e)
         print(f"Error: {e}", file=sys.stderr)
         print(
             "Refusing to harvest: treating a damaged index as empty would "
@@ -811,6 +880,7 @@ def _harvest_all_locked(
         )
     except LLMError as e:
         print(f"\nError: batched merge failed: {e}", file=sys.stderr)
+        _run_fail(e)
         errors += 1
         error_sessions.append(("(merge)", f"all backends failed: {str(e)[:120]}"))
         result = None
@@ -932,15 +1002,29 @@ def _harvest_all_locked(
     # session writes no per-session records at all, which is precisely the shape
     # of a night that dies silently — so the run record is the only thing that
     # can say "it ran, and achieved nothing".
-    from memsync.usage import append_run
-    append_run(
-        memory_root,
-        "harvest",
-        sessions=len(new_sessions),
-        updated=updated_count,
-        errors=errors,
-        duration_ms=int((time.monotonic() - started_at) * 1000),
-    )
+    #
+    # The record itself is written by main() once the store sync outcome is
+    # known (see _finalize_run); here the run only reports what it did.
+    if _ACTIVE_RUN is not None:
+        elapsed = time.monotonic() - started_at
+        _ACTIVE_RUN.set(
+            sessions=len(new_sessions),
+            updated=updated_count,
+            errors=errors,
+            duration_ms=int(elapsed * 1000),
+            duration_s=round(elapsed, 1),
+        )
+        _ACTIVE_RUN.changed = changed_any
+        if errors and not changed_any and not _ACTIVE_RUN.failed:
+            from memsync.runlog import reasons_from_message
+
+            failure_errors = (result or {}).get("failure_errors") or []
+            if failure_errors:
+                for message in failure_errors:
+                    _ACTIVE_RUN.fail(reasons=reasons_from_message(message))
+                _ACTIVE_RUN.error_class = _ACTIVE_RUN.error_class or "LLMError"
+            else:
+                _ACTIVE_RUN.fail(reasons=[reason for _sid, reason in error_sessions[:3]])
 
     # Exit non-zero only on total failure — a run that errored on some sessions
     # but still updated memory is a partial success, not a failure. One bad
@@ -1076,10 +1160,18 @@ def _cmd_harvest_session(
     if not args.auto:
         print("Harvesting session...", end=" ", flush=True)
 
+    # Start the run record only once the model is about to be called. The
+    # SessionEnd hook fires this path constantly, and the early returns above
+    # ("nothing new", "already harvested") would otherwise flood the log with
+    # no_change records. A dry run writes nothing, so it records nothing.
+    if not args.dry_run:
+        _begin_run("harvest", memory_root, "auto" if args.auto else "manual", config)
+
     try:
         result = harvest_memory_content(transcript, current_memory, config, current_cold)
     except LLMError as e:
         print(f"\nError: LLM request failed: {e}", file=sys.stderr)
+        _run_fail(e)
         return 5
 
     append_usage(
@@ -1125,6 +1217,10 @@ def _cmd_harvest_session(
             "Memory file was NOT updated.",
             file=sys.stderr,
         )
+        _run_fail(
+            reasons=["LLM response truncated (hit max_tokens)"],
+            error_class="TruncatedResponse",
+        )
         return 5
 
     if result.get("malformed"):
@@ -1135,6 +1231,13 @@ def _cmd_harvest_session(
             file=sys.stderr,
         )
         print(result["updated_content"], file=sys.stderr)
+        _run_fail(
+            reasons=[
+                "LLM response malformed: does not look like a memory file "
+                "(missing leading # or <!--)"
+            ],
+            error_class="MalformedResponse",
+        )
         return 6
 
     # Mark session as harvested with current message count
@@ -1148,6 +1251,8 @@ def _cmd_harvest_session(
 
     backup_path = backup(global_memory, memory_root / "backups")
     global_memory.write_text(result["updated_content"], encoding="utf-8")
+    if _ACTIVE_RUN is not None:
+        _ACTIVE_RUN.changed = True
     _sync_instruction_targets(global_memory, config)
 
     # Back up cold before overwrite — same safety net as hot.
@@ -1261,6 +1366,52 @@ def cmd_show(args: argparse.Namespace, config: Config) -> int:
         return 3
 
     print(global_memory.read_text(encoding="utf-8"))
+    return 0
+
+
+def cmd_context(args: argparse.Namespace, config: Config) -> int:
+    """Print the memory sections most relevant to a task. Read-only, no model calls."""
+    from memsync import context
+
+    memory_root, code = _require_memory_root(config)
+    if memory_root is None:
+        return code
+    global_memory = memory_root / "GLOBAL_MEMORY.md"
+    if not global_memory.exists():
+        print("No global memory file yet. Run: memsync init", file=sys.stderr)
+        return 2
+
+    archive_text = None
+    archive_path = memory_root / "MEMORY_ARCHIVE.md"
+    if not args.no_archive:
+        if archive_path.exists():
+            archive_text = archive_path.read_text(encoding="utf-8")
+        else:
+            print("No archive yet; searching the hot layer only.", file=sys.stderr)
+
+    hits = context.search(
+        args.task,
+        global_memory.read_text(encoding="utf-8"),
+        archive_text,
+        limit=args.limit,
+        max_chars=args.max_chars,
+    )
+    if args.json:
+        payload = {
+            "task": args.task,
+            "results": [
+                {"title": h.title, "source": h.source, "score": h.score, "snippet": h.snippet}
+                for h in hits
+            ],
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    if not hits:
+        print("No matching memory sections.", file=sys.stderr)
+    for hit in hits:
+        print(f"## {hit.title}  [{hit.source}, score {hit.score:.2f}]")
+        print(hit.snippet)
+        print()
     return 0
 
 
@@ -1396,9 +1547,40 @@ def cmd_status(args: argparse.Namespace, config: Config) -> int:
         sessions = list(session_dir.glob("*.md"))
         print(f"Session logs:  {len(sessions)} day(s)")
 
+    _print_store_divergence(memory_root)
+
     _print_harvest_health(config, memory_root)
 
+    from memsync.runlog import format_last_runs
+
+    for line in format_last_runs(load_usage(memory_root)):
+        print(line)
+
     return 0
+
+
+def _print_store_divergence(memory_root: Path) -> None:
+    """
+    One status line for the store's position against its upstream.
+
+    Uses the last fetched state (no network). Silent when the store is not a
+    git repo or has no upstream. A store that is both ahead and behind cannot
+    fast-forward either way, so every scheduled sync will fail until someone
+    merges; that case is marked so it is not missed.
+    """
+    from memsync.runlog import store_ahead_behind
+
+    counts = store_ahead_behind(memory_root)
+    if counts is None:
+        return
+    ahead, behind = counts
+    if ahead and behind:
+        print(f"Store:         ⚠ DIVERGED: {ahead} ahead, {behind} behind upstream"
+              " (syncs will fail until merged; see: memsync store)")
+    elif ahead or behind:
+        print(f"Store:         {ahead} ahead, {behind} behind upstream (as of last fetch)")
+    else:
+        print("Store:         in sync with upstream (as of last fetch)")
 
 
 def _print_harvest_health(config: Config, memory_root: Path) -> None:
@@ -1442,21 +1624,26 @@ def _print_harvest_health(config: Config, memory_root: Path) -> None:
 _STORE_WRITERS = frozenset({"init", "refresh", "harvest", "dedup", "prune"})
 
 
-def _snapshot_store(config: Config, memory_root: Path, message: str) -> None:
+def _snapshot_store(
+    config: Config, memory_root: Path, message: str
+) -> list[tuple[str, str]]:
     """
     Record a store write in git history, if the store is a repo and git is on.
 
     The sequence lives in `store.autosync` because the daemon needs the same
     one; this wrapper only decides where the report goes. Errors go to stderr
     so a failed sync is still visible when stdout is being captured into a
-    notification.
+    notification. Returns the report so main() can put a sync failure in the
+    run record.
     """
     if not config.git_enabled:
-        return
+        return []
     from memsync import store
 
-    for level, text in store.autosync(memory_root, message, remote=config.git_autosync):
+    report = store.autosync(memory_root, message, remote=config.git_autosync)
+    for level, text in report:
         print(f"  store: {text}", file=sys.stderr if level == "error" else sys.stdout)
+    return report
 
 
 def cmd_store(args: argparse.Namespace, config: Config) -> int:
@@ -1965,6 +2152,26 @@ def cmd_providers(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
+def cmd_stale(args: argparse.Namespace, config: Config) -> int:
+    """Report hot-layer entries unchanged for a long time. Read-only."""
+    from memsync import stale
+
+    memory_root, code = _require_memory_root(config)
+    if memory_root is None:
+        return code
+    memory_file = memory_root / "GLOBAL_MEMORY.md"
+    if not memory_file.exists():
+        print("No global memory file yet. Run: memsync init", file=sys.stderr)
+        return 2
+    days = args.days if args.days is not None else config.stale_days
+    report = stale.find_stale(memory_file, days)
+    if getattr(args, "json", False):
+        print(json.dumps(report.to_json_dict(), indent=2))
+    else:
+        print(stale.format_report(report))
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace, config: Config) -> int:
     """
     Self-check: verify the installation is healthy without making any API calls.
@@ -2047,6 +2254,12 @@ def cmd_doctor(args: argparse.Namespace, config: Config) -> int:
                 else:
                     behind = f", {st.behind} to pull" if st.behind else ""
                     checks.append(("Store in sync", True, f"nothing unpushed{behind}"))
+        # 6b. Recent scheduled/auto runs. Passes when there are no records, so
+        # an install that predates run records does not start failing.
+        from memsync.runlog import recent_runs_verdict
+
+        runs_ok, runs_detail = recent_runs_verdict(load_usage(memory_root))
+        checks.append(("Recent runs", runs_ok, runs_detail))
     else:
         checks.append(("Memory directory", False, "cannot resolve — fix provider first"))
 
@@ -2112,6 +2325,13 @@ def cmd_doctor(args: argparse.Namespace, config: Config) -> int:
     if memory_root_for_harvest is not None:
         _print_harvest_health(config, memory_root_for_harvest)
 
+    if memory_root_for_harvest is not None:
+        from memsync.stale import doctor_summary
+
+        stale_file = memory_root_for_harvest / "GLOBAL_MEMORY.md"
+        print()
+        print(f"  {doctor_summary(stale_file, config.stale_days)}")
+
     print()
     if all_ok:
         print("All checks passed.")
@@ -2151,7 +2371,7 @@ def cmd_config_set(args: argparse.Namespace, config: Config) -> int:
         "harvest_chunk_tokens_ollama",
         "harvest_chunk_tokens_anthropic",
         "chunk_inter_call_sleep",
-        "max_hot_lines", "archive_in_harvest", "archive_max_lines_in_prompt",
+        "max_hot_lines", "stale_days", "archive_in_harvest", "archive_max_lines_in_prompt",
         "projection_enabled", "core_max_chars", "skill_enabled",
         "git_enabled", "git_autosync",
     }
@@ -2336,6 +2556,17 @@ def cmd_config_set(args: argparse.Namespace, config: Config) -> int:
             print(f"Error: max_hot_lines must be >= 10, got {ivalue}.", file=sys.stderr)
             return 1
         config = dataclasses.replace(config, max_hot_lines=ivalue)
+
+    elif key == "stale_days":
+        try:
+            ivalue = int(value)
+        except ValueError:
+            print(f"Error: stale_days must be an integer, got {value!r}.", file=sys.stderr)
+            return 1
+        if ivalue < 1:
+            print(f"Error: stale_days must be >= 1, got {ivalue}.", file=sys.stderr)
+            return 1
+        config = dataclasses.replace(config, stale_days=ivalue)
 
     elif key in ("projection_enabled", "skill_enabled", "git_enabled", "git_autosync"):
         if value.lower() not in ("true", "false"):
@@ -2742,6 +2973,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_show.set_defaults(func=cmd_show)
 
+    # context
+    p_context = subparsers.add_parser(
+        "context", help="Show the memory sections most relevant to a task (no LLM)"
+    )
+    p_context.add_argument("task", help="Description of the task to look up")
+    p_context.add_argument("--limit", type=int, default=5, help="Max sections (default 5)")
+    p_context.add_argument(
+        "--max-chars", type=int, default=800, help="Max characters per snippet (default 800)"
+    )
+    p_context.add_argument("--json", action="store_true", help="Print JSON only")
+    p_context.add_argument("--no-archive", action="store_true", help="Search the hot layer only")
+    p_context.set_defaults(func=cmd_context)
+
     # diff
     p_diff = subparsers.add_parser("diff", help="Diff current memory vs last backup")
     p_diff.add_argument("--backup", help="Diff against a specific backup filename")
@@ -2750,6 +2994,16 @@ def build_parser() -> argparse.ArgumentParser:
     # status
     p_status = subparsers.add_parser("status", help="Show paths, provider, and sync state")
     p_status.set_defaults(func=cmd_status)
+
+    # stale
+    p_stale = subparsers.add_parser(
+        "stale", help="List hot-layer entries unchanged for a long time (report only)"
+    )
+    p_stale.add_argument(
+        "--days", type=int, default=None, help="Age threshold (default: stale_days)"
+    )
+    p_stale.add_argument("--json", action="store_true", help="Print machine-readable JSON only")
+    p_stale.set_defaults(func=cmd_stale)
 
     # dedup
     p_dedup = subparsers.add_parser(
@@ -2910,17 +3164,31 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     config = Config.load()
-    code = args.func(args, config)
+    try:
+        code = args.func(args, config)
+    except BaseException as exc:
+        # Record the failure, then let it propagate exactly as before.
+        _finalize_run(None, exc=exc)
+        raise
 
     # Snapshot after the command rather than at each write site: the store is
     # written from several paths inside refresh, harvest and dedup, and hooking
     # the dispatcher covers all of them — including ones added later — without
     # scattering bookkeeping through the write logic. Only on success, and only
     # for commands that touch the store.
+    sync_report: list[tuple[str, str]] = []
     if code == 0 and config.git_enabled and getattr(args, "command", None) in _STORE_WRITERS:
         memory_root, _ = _require_memory_root(config)
         if memory_root is not None:
-            _snapshot_store(config, memory_root, f"memsync: {args.command}")
+            try:
+                sync_report = _snapshot_store(config, memory_root, f"memsync: {args.command}")
+            except BaseException as exc:
+                _finalize_run(code, sync_report=[("error", f"{type(exc).__name__}: {exc}")])
+                raise
+
+    # After the snapshot, so the record can say sync_failed. It lands in the
+    # working tree and travels with the next commit rather than this one.
+    _finalize_run(code, sync_report=sync_report)
 
     sys.exit(code)
 

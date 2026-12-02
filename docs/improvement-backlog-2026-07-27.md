@@ -136,6 +136,50 @@ memory, and a wrong entry is catchable the week it appears.
 
 ---
 
+## 7. Record why a run failed, where every machine can see it
+
+**Why.** An always-on host's nightly harvest exited 1 every night with no
+reason recorded anywhere memsync owns. The cause was the memory store's git
+sync failing (the store was 41 commits ahead and 26 behind its origin, so
+`pull --rebase` could not apply) after the memory write had already committed
+locally. Scheduled runs left no run record at all, run records carried no
+outcome or reason, sync failures were only logged, and neither `status` nor
+`doctor` could say "the last run failed" or "the store diverged".
+
+**Implemented.** Extended the existing `append_run` mechanism instead of adding
+a `runs.jsonl`. `usage.jsonl` is already in the synced store with `merge=union`,
+so run records from every machine reach every other machine through the sync
+that exists, with the merge rule that exists. A second file would have needed
+its own merge rule and its own discovery path to give the same answer, and a
+second thing for `doctor` to forget to check.
+
+- Every scheduled job run (`job_nightly_harvest`, `job_nightly_refresh`) and
+  every `harvest --auto`, `harvest --all` and `refresh` run writes exactly one
+  `<command>_run` record, on success and on failure. New fields: `outcome`
+  (`ok`, `no_change`, `failed`, `sync_failed`), `source` (`scheduler`, `auto`,
+  `manual`), `duration_s`, and on failure `error_class` plus `reasons`. Existing
+  fields (`sessions`, `updated`, `errors`, `duration_ms`) are unchanged.
+- `reasons` is a list of at most 10 strings of at most 300 characters. An
+  `LLMError` from the backend waterfall is split into one reason per backend.
+  Reasons hold exception class names and error text only, never transcript or
+  memory content.
+- When the memory write succeeded but the store sync failed, the outcome is
+  `sync_failed`, the reasons carry the store's message, and `ahead` / `behind`
+  come from a read-only `git rev-list --left-right --count HEAD...@{u}`.
+- `memsync status` prints a "Last runs:" block (latest record per machine and
+  command). `memsync doctor` has a "Recent runs" check that fails when the
+  latest scheduled or auto run on any machine failed or sync-failed within the
+  last 7 days, and passes when there are no records. The existing "Store in
+  sync" check already reports a diverged store.
+- Recording is wrapped so it can never change what a job does: failures in it
+  are logged and swallowed, and exit codes are unchanged.
+
+**Left alone.** Sync behaviour itself. The record is written after the sync it
+describes and then committed and pushed in a small follow-up commit, so the
+store is still left clean.
+
+---
+
 ## Considered and rejected
 
 **A second off-machine copy of the store history.** Raised, then withdrawn on
