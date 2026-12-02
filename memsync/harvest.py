@@ -86,13 +86,23 @@ def is_codex_rollout(path: Path) -> bool:
     return path.name.startswith("rollout-") and path.suffix == ".jsonl"
 
 
+# session_meta.payload.source values that mean a person typed the turns. An
+# allowlist, not a denylist: automated runs started through Codex Desktop carry
+# source "exec" with originator "Codex Desktop", so a check on originator alone
+# let a whole project's scripted runs (145 on one machine) through. Sources
+# Codex adds later stay out until someone decides they are conversations.
+_INTERACTIVE_CODEX_SOURCES = frozenset({"vscode", "cli"})
+
+
 def _is_interactive_codex_rollout(path: Path) -> bool:
     """
     Decide from line 1 alone whether a rollout is a human conversation.
 
-    Guardian and thread_spawn subagents carry a dict `source`; `codex exec`
-    runs carry originator "codex_exec". Neither holds the user's own turns.
-    Anything unreadable is skipped, never raised.
+    Keeps only interactive sources (_INTERACTIVE_CODEX_SOURCES). That drops
+    guardian and thread_spawn subagents (dict `source`), `exec` runs whatever
+    their originator, and anything unrecognised. Originator "codex_exec" is
+    still refused as a second line of defense. Anything unreadable is skipped,
+    never raised.
     """
     try:
         with open(path, encoding="utf-8") as f:
@@ -108,7 +118,10 @@ def _is_interactive_codex_rollout(path: Path) -> bool:
     if not isinstance(payload, dict):
         logger.debug("Skipping rollout with no session_meta payload: %s", path)
         return False
-    if not isinstance(payload.get("source"), str):
+    source = payload.get("source")
+    # isinstance first: subagent sources are dicts, and a dict in a frozenset
+    # membership test raises TypeError instead of returning False.
+    if not isinstance(source, str) or source not in _INTERACTIVE_CODEX_SOURCES:
         return False
     return payload.get("originator") != "codex_exec"
 

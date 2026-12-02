@@ -989,8 +989,13 @@ def _cmd_harvest_session(
 ) -> int:
     import datetime
 
-    # Resolve project dir
-    if args.project:
+    # Resolve project dir. Only needed to find the latest session, so an
+    # explicit --session skips it: a Codex rollout has no Claude project dir,
+    # and a Claude transcript may be harvested from outside its project.
+    project_dir: Path | None = None
+    if args.session:
+        pass
+    elif args.project:
         project_dir = Path(args.project).expanduser()
         if not project_dir.exists():
             print(f"Error: project path does not exist: {args.project}", file=sys.stderr)
