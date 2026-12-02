@@ -106,9 +106,20 @@ class TestResidentStaleness:
         assert resident_staleness(memory, config) is not None
 
     def test_hand_edited_target_is_caught(self, projected):
+        # Replace the target rather than write into it: on Mac/Linux CLAUDE.md
+        # is a symlink to the core, so writing through it edits the core
+        # instead (caught too, but as a stale core; see the test above).
         config, _, memory = projected
+        config.claude_md_target.unlink()
         config.claude_md_target.write_text("edited by hand\n", encoding="utf-8")
         assert "CLAUDE.md" in resident_staleness(memory, config)
+
+    def test_writing_through_a_symlinked_target_is_caught(self, projected):
+        config, _, memory = projected
+        target = config.claude_md_target
+        with open(target, "a", encoding="utf-8") as f:
+            f.write("edited by hand\n")
+        assert resident_staleness(memory, config) is not None
 
     def test_without_projection_compares_targets_to_the_source(self, tmp_path):
         memory = tmp_path / "GLOBAL_MEMORY.md"
