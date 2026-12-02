@@ -2007,6 +2007,26 @@ def cmd_providers(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
+def cmd_stale(args: argparse.Namespace, config: Config) -> int:
+    """Report hot-layer entries unchanged for a long time. Read-only."""
+    from memsync import stale
+
+    memory_root, code = _require_memory_root(config)
+    if memory_root is None:
+        return code
+    memory_file = memory_root / "GLOBAL_MEMORY.md"
+    if not memory_file.exists():
+        print("No global memory file yet. Run: memsync init", file=sys.stderr)
+        return 2
+    days = args.days if args.days is not None else config.stale_days
+    report = stale.find_stale(memory_file, days)
+    if getattr(args, "json", False):
+        print(json.dumps(report.to_json_dict(), indent=2))
+    else:
+        print(stale.format_report(report))
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace, config: Config) -> int:
     """
     Self-check: verify the installation is healthy without making any API calls.
@@ -2154,6 +2174,13 @@ def cmd_doctor(args: argparse.Namespace, config: Config) -> int:
     if memory_root_for_harvest is not None:
         _print_harvest_health(config, memory_root_for_harvest)
 
+    if memory_root_for_harvest is not None:
+        from memsync.stale import doctor_summary
+
+        stale_file = memory_root_for_harvest / "GLOBAL_MEMORY.md"
+        print()
+        print(f"  {doctor_summary(stale_file, config.stale_days)}")
+
     print()
     if all_ok:
         print("All checks passed.")
@@ -2193,7 +2220,7 @@ def cmd_config_set(args: argparse.Namespace, config: Config) -> int:
         "harvest_chunk_tokens_ollama",
         "harvest_chunk_tokens_anthropic",
         "chunk_inter_call_sleep",
-        "max_hot_lines", "archive_in_harvest", "archive_max_lines_in_prompt",
+        "max_hot_lines", "stale_days", "archive_in_harvest", "archive_max_lines_in_prompt",
         "projection_enabled", "core_max_chars", "skill_enabled",
         "git_enabled", "git_autosync",
     }
@@ -2378,6 +2405,17 @@ def cmd_config_set(args: argparse.Namespace, config: Config) -> int:
             print(f"Error: max_hot_lines must be >= 10, got {ivalue}.", file=sys.stderr)
             return 1
         config = dataclasses.replace(config, max_hot_lines=ivalue)
+
+    elif key == "stale_days":
+        try:
+            ivalue = int(value)
+        except ValueError:
+            print(f"Error: stale_days must be an integer, got {value!r}.", file=sys.stderr)
+            return 1
+        if ivalue < 1:
+            print(f"Error: stale_days must be >= 1, got {ivalue}.", file=sys.stderr)
+            return 1
+        config = dataclasses.replace(config, stale_days=ivalue)
 
     elif key in ("projection_enabled", "skill_enabled", "git_enabled", "git_autosync"):
         if value.lower() not in ("true", "false"):
@@ -2805,6 +2843,16 @@ def build_parser() -> argparse.ArgumentParser:
     # status
     p_status = subparsers.add_parser("status", help="Show paths, provider, and sync state")
     p_status.set_defaults(func=cmd_status)
+
+    # stale
+    p_stale = subparsers.add_parser(
+        "stale", help="List hot-layer entries unchanged for a long time (report only)"
+    )
+    p_stale.add_argument(
+        "--days", type=int, default=None, help="Age threshold (default: stale_days)"
+    )
+    p_stale.add_argument("--json", action="store_true", help="Print machine-readable JSON only")
+    p_stale.set_defaults(func=cmd_stale)
 
     # dedup
     p_dedup = subparsers.add_parser(

@@ -247,6 +247,7 @@ class Config:
 
     # [archive] — tiered memory
     max_hot_lines: int = 100                 # hard cap on GLOBAL_MEMORY.md (hot layer)
+    stale_days: int = 90                     # `memsync stale` age threshold for hot-layer entries
     archive_in_harvest: bool = True          # whether harvest/refresh consults MEMORY_ARCHIVE.md
     archive_max_lines_in_prompt: int = 300   # truncation limit for archive in LLM call
     # merge appends new cold entries instead of regenerating the whole archive
@@ -414,6 +415,7 @@ class Config:
             ),
             chunk_inter_call_sleep=llm_raw.get("chunk_inter_call_sleep", 5),
             max_hot_lines=core.get("max_hot_lines", 100),
+            stale_days=core.get("stale_days", 90),
             archive_in_harvest=core.get("archive_in_harvest", True),
             archive_max_lines_in_prompt=core.get("archive_max_lines_in_prompt", 300),
             harvest_append_only_cold=core.get("harvest_append_only_cold", True),
@@ -467,6 +469,7 @@ class Config:
             f"max_memory_lines = {self.max_memory_lines}",
             f"max_tokens = {self.max_tokens}",
             f"max_hot_lines = {self.max_hot_lines}",
+            f"stale_days = {self.stale_days}",
             f"archive_in_harvest = {str(self.archive_in_harvest).lower()}",
             f"archive_max_lines_in_prompt = {self.archive_max_lines_in_prompt}",
             f"harvest_append_only_cold = {str(self.harvest_append_only_cold).lower()}",

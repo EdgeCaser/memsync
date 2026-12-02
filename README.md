@@ -104,6 +104,7 @@ memsync doctor
 | `memsync context "<task>"` | Show the memory sections most relevant to a task, with no model call |
 | `memsync diff` | Diff current memory vs last backup |
 | `memsync status` | Show paths, provider, sync state |
+| `memsync stale` | List hot-layer entries unchanged for a long time (report only) |
 | `memsync doctor` | Self-check: verify installation health without API calls |
 | `memsync providers` | List all providers and detection status |
 | `memsync config show` | Print current config |
@@ -122,6 +123,18 @@ memsync context "release checklist" --no-archive
 ```
 
 Exit code 0 with an empty result when nothing matches, and 2 when the memory directory or `GLOBAL_MEMORY.md` is missing.
+
+### `memsync stale`
+
+Lists bullets in `GLOBAL_MEMORY.md` that have not changed in a long time, so you can confirm or prune them. It only reports. It never edits a file, commits, or pushes, and it makes no network or LLM calls.
+
+```bash
+memsync stale               # entries unchanged for stale_days or more (default 90)
+memsync stale --days 180    # use a different threshold
+memsync stale --json        # JSON only on stdout: threshold_days, stale, undated, checked
+```
+
+Entries under `## Hard constraints` and `## Memory index` are never reported. Each entry's age comes from `git blame` on `GLOBAL_MEMORY.md` when the store is a git work tree (lines not yet committed count as changed today). Otherwise the latest `YYYY-MM-DD` date written in the bullet is used. Entries with neither are listed as undated, never guessed. The source is shown next to each age. Set the default threshold with `memsync config set stale_days 120`. `memsync doctor` prints a count as an informational line that never changes its exit code. The command exits 0 whether or not anything is stale, and 2 if the memory file cannot be found.
 
 ### `memsync harvest` options
 
