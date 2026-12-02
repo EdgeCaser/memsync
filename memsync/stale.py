@@ -89,9 +89,18 @@ def scan_bullets(text: str) -> list[tuple[int, str, str]]:
     found: list[tuple[int, str, str]] = []
     section = _NO_SECTION
     excluded_level: int | None = None
+    in_fence = False
 
     for number, raw in enumerate(text.split("\n"), start=1):
         line = raw.rstrip("\r")
+        # A "# comment" inside a fenced code block is not a heading. Treating
+        # it as one could end the Hard constraints exclusion early and report
+        # constraint bullets as stale, which must never happen.
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
         heading = _HEADING_RE.match(line)
         if heading:
             level = len(heading.group(1))

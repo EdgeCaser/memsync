@@ -112,6 +112,24 @@ class TestScope:
         report = stale.find_stale(_write(tmp_path), 1)
         assert not any("pointer" in e.text for e in report.stale + report.undated)
 
+    def test_code_fence_comment_does_not_end_constraints_exclusion(self):
+        """A '# comment' in a fenced snippet inside the constraints must not
+        read as a heading; if it did, later constraint bullets would leak."""
+        text = (
+            "## Hard constraints\n"
+            "- Always run the sprocket check first (2020-01-01)\n"
+            "```bash\n"
+            "# example\n"
+            "sprocket check\n"
+            "```\n"
+            "- Never skip the Widget Factory backup (2020-01-01)\n"
+            "\n"
+            "## Current projects\n"
+            "- Gadget Line launch (2020-01-01)\n"
+        )
+        bullets = stale.scan_bullets(text)
+        assert [body for _, _, body in bullets] == ["Gadget Line launch (2020-01-01)"]
+
     def test_exclusion_ends_at_next_same_level_heading(self):
         bullets = stale.scan_bullets(MEMORY)
         sections = {section for _, section, _ in bullets}
