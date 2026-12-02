@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import difflib
+import json
 import logging
 import platform
 import shutil
@@ -1256,6 +1257,52 @@ def cmd_show(args: argparse.Namespace, config: Config) -> int:
         return 3
 
     print(global_memory.read_text(encoding="utf-8"))
+    return 0
+
+
+def cmd_context(args: argparse.Namespace, config: Config) -> int:
+    """Print the memory sections most relevant to a task. Read-only, no model calls."""
+    from memsync import context
+
+    memory_root, code = _require_memory_root(config)
+    if memory_root is None:
+        return code
+    global_memory = memory_root / "GLOBAL_MEMORY.md"
+    if not global_memory.exists():
+        print("No global memory file yet. Run: memsync init", file=sys.stderr)
+        return 2
+
+    archive_text = None
+    archive_path = memory_root / "MEMORY_ARCHIVE.md"
+    if not args.no_archive:
+        if archive_path.exists():
+            archive_text = archive_path.read_text(encoding="utf-8")
+        else:
+            print("No archive yet; searching the hot layer only.", file=sys.stderr)
+
+    hits = context.search(
+        args.task,
+        global_memory.read_text(encoding="utf-8"),
+        archive_text,
+        limit=args.limit,
+        max_chars=args.max_chars,
+    )
+    if args.json:
+        payload = {
+            "task": args.task,
+            "results": [
+                {"title": h.title, "source": h.source, "score": h.score, "snippet": h.snippet}
+                for h in hits
+            ],
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    if not hits:
+        print("No matching memory sections.", file=sys.stderr)
+    for hit in hits:
+        print(f"## {hit.title}  [{hit.source}, score {hit.score:.2f}]")
+        print(hit.snippet)
+        print()
     return 0
 
 
@@ -2736,6 +2783,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--archive", action="store_true", help="Show cold archive instead of hot layer"
     )
     p_show.set_defaults(func=cmd_show)
+
+    # context
+    p_context = subparsers.add_parser(
+        "context", help="Show the memory sections most relevant to a task (no LLM)"
+    )
+    p_context.add_argument("task", help="Description of the task to look up")
+    p_context.add_argument("--limit", type=int, default=5, help="Max sections (default 5)")
+    p_context.add_argument(
+        "--max-chars", type=int, default=800, help="Max characters per snippet (default 800)"
+    )
+    p_context.add_argument("--json", action="store_true", help="Print JSON only")
+    p_context.add_argument("--no-archive", action="store_true", help="Search the hot layer only")
+    p_context.set_defaults(func=cmd_context)
 
     # diff
     p_diff = subparsers.add_parser("diff", help="Diff current memory vs last backup")

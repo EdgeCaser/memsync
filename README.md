@@ -36,7 +36,7 @@ docs/examples/              ← example CLAUDE.md files for different product ty
   CLAUDE.md.api_platform
 ```
 
-Claude Code reads `~/.claude/CLAUDE.md`, and Codex reads `~/.codex/AGENTS.md` (or `$CODEX_HOME/AGENTS.md`). memsync keeps those instruction targets current from the same source of truth. Other tools also write to the Codex file, so memsync owns only a block between `<!-- BEGIN memsync` and `<!-- END memsync -->` there and leaves the rest of the file alone. See `docs/examples/` for example `CLAUDE.md` files tailored to different product types.
+Claude Code reads `~/.claude/CLAUDE.md`, and Codex reads `~/.codex/AGENTS.md` (or `$CODEX_HOME/AGENTS.md`). memsync keeps those instruction targets current from the same source of truth. Other tools also write to the Codex file, so memsync owns only a block between `<!-- BEGIN memsync` and `<!-- END memsync -->` there and leaves the rest of the file alone. See `docs/examples/` for example `CLAUDE.md` files tailored to different product types. Agents that cannot load the memsync skill, Codex included, can run `memsync context "<task>"` before non-trivial work to pull in the relevant memory.
 
 Memory is updated two ways:
 - **`memsync harvest`** — reads Claude Code's session transcript directly and extracts what's worth remembering. No notes required from you.
@@ -101,6 +101,7 @@ memsync doctor
 | `memsync refresh --notes "..."` | Merge explicit notes into memory |
 | `memsync usage` | Show model calls, token counts and backend timings across all machines |
 | `memsync show` | Print current GLOBAL_MEMORY.md |
+| `memsync context "<task>"` | Show the memory sections most relevant to a task, with no model call |
 | `memsync diff` | Diff current memory vs last backup |
 | `memsync status` | Show paths, provider, sync state |
 | `memsync doctor` | Self-check: verify installation health without API calls |
@@ -108,6 +109,19 @@ memsync doctor
 | `memsync config show` | Print current config |
 | `memsync config set <key> <value>` | Update a config value |
 | `memsync prune` | Remove old backups |
+
+### `memsync context`
+
+Looks up the memory sections that matter for a task. It ranks sections of `GLOBAL_MEMORY.md` and `MEMORY_ARCHIVE.md` with BM25 keyword scoring, so it makes no model call, needs no network, and costs nothing. The hard constraints and the memory index are skipped because they are already loaded in every session. Hot-layer sections get a small boost over archive sections. The command only reads; it never commits, pulls or pushes the store.
+
+```bash
+memsync context "fix the Widget Factory deploy script"
+memsync context "release checklist" --limit 3 --max-chars 400
+memsync context "release checklist" --json      # JSON only on stdout
+memsync context "release checklist" --no-archive
+```
+
+Exit code 0 with an empty result when nothing matches, and 2 when the memory directory or `GLOBAL_MEMORY.md` is missing.
 
 ### `memsync harvest` options
 
