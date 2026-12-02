@@ -1066,6 +1066,23 @@ class TestCmdHarvest:
 
         assert result == 0
 
+    def test_explicit_session_needs_no_claude_project_dir(self, memory_file, monkeypatch):
+        # A Codex rollout has no ~/.claude/projects/<key>; --session alone
+        # must be enough, run from any directory.
+        config, tmp_path, _ = memory_file
+        session = tmp_path / "rollout-2026-01-01T10-0000-0000-0000-000000000000.jsonl"
+        session.write_text("{}\n", encoding="utf-8")
+
+        monkeypatch.setattr("memsync.cli.find_project_dir", lambda cwd: None)
+        monkeypatch.setattr("memsync.cli.read_session_transcript",
+                            lambda p: ("transcript", 1))
+
+        mock_result = self._mock_harvest_result(changed=False)
+        with patch("memsync.cli.harvest_memory_content", return_value=mock_result):
+            result = cmd_harvest(_harvest_args(session=str(session), auto=True), config)
+
+        assert result == 0
+
     def test_session_not_found_returns_1(self, memory_file, monkeypatch, capsys):
         config, tmp_path, _ = memory_file
         project_dir = tmp_path / "project"
