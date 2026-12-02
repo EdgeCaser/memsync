@@ -486,6 +486,33 @@ class TestDoctorAndStatus:
         assert any("gadget-laptop" in ln and "refresh" in ln and "no_change" in ln for ln in lines)
         assert any("3h ago" in ln for ln in lines)
 
+    @pytest.mark.parametrize(
+        ("counts", "expected"),
+        [
+            ((41, 26), "DIVERGED: 41 ahead, 26 behind"),
+            ((3, 0), "3 ahead, 0 behind"),
+            ((0, 0), "in sync with upstream"),
+        ],
+    )
+    def test_status_reports_store_position(
+        self, memory_file, monkeypatch, capsys, counts, expected
+    ):
+        config, tmp_path, _global_memory = memory_file
+        monkeypatch.setattr("memsync.cli.get_config_path", lambda: tmp_path / "config.toml")
+        monkeypatch.setattr("memsync.runlog.store_ahead_behind", lambda _root: counts)
+        cmd_status(_DoctorArgs(), config)
+        store_lines = [ln for ln in capsys.readouterr().out.splitlines()
+                       if ln.startswith("Store:")]
+        assert len(store_lines) == 1
+        assert expected in store_lines[0]
+
+    def test_status_silent_without_git_upstream(self, memory_file, monkeypatch, capsys):
+        config, tmp_path, _global_memory = memory_file
+        monkeypatch.setattr("memsync.cli.get_config_path", lambda: tmp_path / "config.toml")
+        monkeypatch.setattr("memsync.runlog.store_ahead_behind", lambda _root: None)
+        cmd_status(_DoctorArgs(), config)
+        assert not any(ln.startswith("Store:") for ln in capsys.readouterr().out.splitlines())
+
     def test_format_last_runs_empty(self):
         assert format_last_runs([]) == []
 

@@ -1510,6 +1510,8 @@ def cmd_status(args: argparse.Namespace, config: Config) -> int:
         sessions = list(session_dir.glob("*.md"))
         print(f"Session logs:  {len(sessions)} day(s)")
 
+    _print_store_divergence(memory_root)
+
     _print_harvest_health(config, memory_root)
 
     from memsync.runlog import format_last_runs
@@ -1518,6 +1520,30 @@ def cmd_status(args: argparse.Namespace, config: Config) -> int:
         print(line)
 
     return 0
+
+
+def _print_store_divergence(memory_root: Path) -> None:
+    """
+    One status line for the store's position against its upstream.
+
+    Uses the last fetched state (no network). Silent when the store is not a
+    git repo or has no upstream. A store that is both ahead and behind cannot
+    fast-forward either way, so every scheduled sync will fail until someone
+    merges; that case is marked so it is not missed.
+    """
+    from memsync.runlog import store_ahead_behind
+
+    counts = store_ahead_behind(memory_root)
+    if counts is None:
+        return
+    ahead, behind = counts
+    if ahead and behind:
+        print(f"Store:         ⚠ DIVERGED: {ahead} ahead, {behind} behind upstream"
+              " (syncs will fail until merged; see: memsync store)")
+    elif ahead or behind:
+        print(f"Store:         {ahead} ahead, {behind} behind upstream (as of last fetch)")
+    else:
+        print("Store:         in sync with upstream (as of last fetch)")
 
 
 def _print_harvest_health(config: Config, memory_root: Path) -> None:
