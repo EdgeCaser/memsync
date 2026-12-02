@@ -80,35 +80,7 @@ memsync daemon install
 
 This registers the daemon with macOS's launchd service manager. It will start at login and restart itself if it crashes.
 
-**After installing, you must add your API key.** The launchd service doesn't inherit your terminal's environment variables, so you need to add it to the service configuration manually.
-
-Open the service config file:
-```bash
-open -e ~/Library/LaunchAgents/com.memsync.daemon.plist
-```
-
-Find this section in the file:
-```xml
-  <key>RunAtLoad</key>
-  <true/>
-```
-
-Add the following lines **directly above** that section:
-```xml
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>ANTHROPIC_API_KEY</key>
-    <string>sk-ant-YOUR-KEY-HERE</string>
-  </dict>
-```
-
-Replace `sk-ant-YOUR-KEY-HERE` with your actual API key. Save the file.
-
-Then reload the service to pick up the change:
-```bash
-launchctl unload ~/Library/LaunchAgents/com.memsync.daemon.plist
-launchctl load ~/Library/LaunchAgents/com.memsync.daemon.plist
-```
+There is no API key to configure. The service runs as you, so it uses the same Claude Code (or Gemini CLI) login you use in the terminal.
 
 Check it's running:
 ```bash
@@ -149,24 +121,15 @@ If you get "command not found", try:
 python -m pip install memsync[daemon]
 ```
 
-### Step 2: Set your API key as a system environment variable
+### Step 2: Check that a model backend is ready
 
-The scheduled task runs in the background without access to your PowerShell profile, so the API key needs to be set at the system level.
+The daemon uses the AI tools you already have signed in (Claude Code first, then Gemini CLI, then Ollama). No API key is needed. Confirm at least one is found:
 
-1. Press `Win + R`, type `sysdm.cpl`, press Enter
-2. Click the **Advanced** tab
-3. Click **Environment Variables**
-4. Under **User variables** (top half), click **New**
-5. Variable name: `ANTHROPIC_API_KEY`
-6. Variable value: your key starting with `sk-ant-...`
-7. Click OK on all dialogs
-
-Close and reopen PowerShell for the change to take effect. Verify it worked:
 ```powershell
-echo $env:ANTHROPIC_API_KEY
+memsync doctor
 ```
 
-You should see your key printed back.
+The "LLM / waterfall" line should show a ✓.
 
 ### Step 3: Test that the daemon starts
 
@@ -245,29 +208,11 @@ pip3 install 'memsync[daemon]'
 sudo memsync daemon install
 ```
 
-This creates a systemd unit file and enables it to start on boot.
+This creates a systemd unit file and enables it to start on boot. The unit runs as the user who ran `sudo`, so the daemon sees that user's Claude Code or Gemini CLI login. No API key is needed.
 
-### Step 3: Add your API key
-
-The service won't have your API key yet. Add it via a systemd override (this survives package updates):
+### Step 3: Check the service
 
 ```bash
-sudo systemctl edit memsync
-```
-
-An editor opens. Add these lines exactly:
-
-```ini
-[Service]
-Environment=ANTHROPIC_API_KEY=sk-ant-YOUR-KEY-HERE
-```
-
-Replace `sk-ant-YOUR-KEY-HERE` with your actual key. Save and close the editor.
-
-Restart the service to pick up the change:
-
-```bash
-sudo systemctl restart memsync
 sudo systemctl status memsync
 ```
 
@@ -418,17 +363,15 @@ If you're comfortable with networking, this gives real-time access. Share the On
 
 ---
 
-### Step 4: Set your API key
+### Step 4: Set up a model backend
 
-```bash
-export ANTHROPIC_API_KEY="sk-ant-your-key-here"
-```
+The Pi has no Claude Code sessions to harvest, but it still needs a model for the nightly refresh (merging notes from the mobile capture endpoint). Install and sign in to one of these on the Pi, as the user the daemon will run as:
 
-Make it persist across reboots:
-```bash
-echo 'export ANTHROPIC_API_KEY="sk-ant-your-key-here"' >> ~/.bashrc
-source ~/.bashrc
-```
+- **Gemini CLI:** `npm install -g @google/gemini-cli`, then run `gemini` once to sign in
+- **Claude Code:** install it, then run `claude` once to sign in
+- **Ollama:** runs fully local; slower on a Pi but needs no account
+
+No API key is needed for any of them.
 
 ---
 
@@ -458,26 +401,10 @@ Every line should show a ✓. If anything shows ✗, see the Troubleshooting sec
 sudo memsync daemon install
 ```
 
-This registers memsync as a systemd service that starts automatically when the Pi boots.
+This registers memsync as a systemd service that starts automatically when the Pi boots. It runs as the user who ran `sudo`, so it uses the backend you signed in to in Step 4.
 
-Now add your API key to the service (systemd doesn't inherit your shell's variables):
-
+Check it:
 ```bash
-sudo systemctl edit memsync
-```
-
-An editor opens. Type these lines exactly:
-
-```ini
-[Service]
-Environment=ANTHROPIC_API_KEY=sk-ant-your-key-here
-```
-
-Replace the key with your actual key. Save with Ctrl+X, Y, Enter.
-
-Restart the service:
-```bash
-sudo systemctl restart memsync
 sudo systemctl status memsync
 ```
 
@@ -607,7 +534,7 @@ Use that Python to install:
 sudo journalctl -u memsync --no-pager | tail -30
 ```
 
-Most common cause: `ANTHROPIC_API_KEY` not set in the systemd override. Go back to Step 6 and add it.
+Most common cause: the service can't reach a model backend. Run `memsync doctor` as the same user the service runs as (the `User=` line in `systemctl cat memsync`). If the unit has no `User=` line it runs as root and can't see your CLI logins; add one with `sudo systemctl edit memsync`.
 
 ### Web UI not accessible from other devices
 

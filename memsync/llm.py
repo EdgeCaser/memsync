@@ -21,8 +21,9 @@ def call_llm(system: str, user: str, prefill: str, config: Config) -> dict:
     """
     Call the LLM with automatic fallback.
 
-    Default chain: Codex → Claude Code → Gemini → Ollama.
-    Set llm_backend = "anthropic" in config to use the legacy Anthropic path.
+    Default chain: config.DEFAULT_LLM_BACKENDS (claude_code, gemini_cli, ollama),
+    all subscription or local, no per-token billing. The metered "anthropic" and
+    "gemini" REST backends run only when a user lists them in [llm] backends.
 
     Returns a dict with keys:
         text (str)          — full model response (includes prefill for Anthropic backend)

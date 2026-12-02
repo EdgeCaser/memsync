@@ -47,8 +47,13 @@ Memory is updated two ways:
 ## Requirements
 
 - Python 3.11+
-- An Anthropic API key — stored in config (`memsync config set api_key <key>`) or via `ANTHROPIC_API_KEY` env var
-- One of: OneDrive, iCloud Drive, Google Drive — or any folder you specify
+- At least one model backend you already have access to. No API key or per-token billing is needed:
+  - **Claude Code** (`claude` CLI, signed in with a Pro or Max subscription). This is the default.
+  - **Gemini CLI** (`gemini`, signed in with your Google account). Used if Claude Code is unavailable.
+  - **Ollama** running locally. Last-resort fallback.
+- One of: OneDrive, iCloud Drive, Google Drive, or any folder you specify
+
+memsync runs your existing CLI tools as subprocesses, so it uses the subscriptions you already pay for. See [Model backends](#model-backends) to change the order.
 
 ---
 
@@ -66,8 +71,8 @@ pip install memsync
 # 1. Initialize (auto-detects your cloud provider)
 memsync init
 
-# 2. Store your API key
-memsync config set api_key sk-ant-...
+# 2. Check that a model backend is ready (claude CLI signed in, etc.)
+memsync doctor
 
 # 3. Edit your memory file — fill in who you are, active projects, preferences
 # File is at: OneDrive/.claude-memory/GLOBAL_MEMORY.md
@@ -93,8 +98,8 @@ memsync doctor
 |---|---|
 | `memsync init` | First-time setup: create directory structure, sync instruction targets |
 | `memsync harvest` | Extract memories from a Claude Code session transcript |
-| `memsync refresh --notes "..."` | Merge explicit notes into memory via Claude API |
-| `memsync usage` | Show API usage and estimated cost across all machines |
+| `memsync refresh --notes "..."` | Merge explicit notes into memory |
+| `memsync usage` | Show model calls, token counts and backend timings across all machines |
 | `memsync show` | Print current GLOBAL_MEMORY.md |
 | `memsync diff` | Diff current memory vs last backup |
 | `memsync status` | Show paths, provider, sync state |
@@ -123,7 +128,6 @@ memsync refresh --notes "inline notes"
 memsync refresh --file notes.txt
 echo "notes" | memsync refresh
 memsync refresh --notes "..." --dry-run      # preview changes, no write
-memsync refresh --notes "..." --model claude-opus-4-20250514  # one-off model override
 ```
 
 ### `memsync init` options
@@ -138,9 +142,8 @@ memsync init --force                  # reinitialize even if already set up
 ### `memsync config set` keys
 
 ```bash
-memsync config set api_key sk-ant-...             # store API key in config (recommended)
+memsync config set llm_backend gemini_cli         # make this backend first in the chain
 memsync config set provider icloud
-memsync config set model claude-opus-4-20250514
 memsync config set sync_root /path/to/custom/folder
 memsync config set keep_days 60
 memsync config set max_memory_lines 300
@@ -150,7 +153,7 @@ memsync config set codex_agents_target ~/.codex/AGENTS.md
 
 ### `memsync usage`
 
-Tracks every API call made by memsync across all machines. The log is stored in your cloud sync folder so it accumulates across devices.
+Tracks every model call made by memsync across all machines. The log is stored in your cloud sync folder so it accumulates across devices.
 
 ```
 All time:
@@ -171,7 +174,7 @@ Recent (last 10):
   2026-03-21 14:02  harvest    4821 in /   312 out  $0.0192  [macbook-pro] changed
 ```
 
-Pricing is estimated based on public Anthropic rates and is for reference only.
+The cost figures are what the same tokens would cost at public API rates. They are a size gauge, not a bill: with the default subscription backends you are not charged per token.
 
 ---
 
@@ -261,31 +264,38 @@ Example config:
 ```toml
 [core]
 provider = "onedrive"
-model = "claude-sonnet-4-20250514"
 max_memory_lines = 400
-api_key = "sk-ant-..."   # stored here, not in environment
 
 [paths]
-claude_md_target = "/Users/ian/.claude/CLAUDE.md"
-codex_agents_target = "/Users/ian/.codex/AGENTS.md"
+claude_md_target = "/Users/you/.claude/CLAUDE.md"
+codex_agents_target = "/Users/you/.codex/AGENTS.md"
 
 [backups]
 keep_days = 30
+
+[llm]
+backends = ["claude_code", "gemini_cli", "ollama"]
+claude_code_model = "haiku"
+gemini_model = "gemini-2.5-flash"
+ollama_model = "llama3.2:3b"
 ```
 
-The API key is stored in this file (in `%APPDATA%` on Windows, `~/.config` on Mac/Linux), not in your shell environment or source control. Set it with:
+### Model backends
 
-```bash
-memsync config set api_key sk-ant-...
-```
+memsync tries each backend in `[llm] backends` in order and uses the first one that answers.
 
-The `ANTHROPIC_API_KEY` environment variable is still accepted as a fallback, but the config value takes precedence.
+| Backend | What it runs | Billing |
+|---|---|---|
+| `claude_code` | `claude -p` (Claude Code CLI) | Your Pro/Max subscription |
+| `codex` | `codex exec` (Codex CLI) | Your ChatGPT subscription |
+| `gemini_cli` | `gemini` (Gemini CLI) | Your Google account's free or paid tier |
+| `ollama` | A local Ollama model | Free, runs on your machine |
+| `gemini` | Gemini REST API | Metered if you use an AI Studio key |
+| `anthropic` | Anthropic REST API | Metered, pay per token |
 
-To update the model when Anthropic releases new ones:
+The last two are optional and never used unless you add them to `backends` yourself. If you do, keep their keys in `config.toml` (machine-local, never in the synced folder) and track spend with `memsync usage`.
 
-```bash
-memsync config set model claude-sonnet-4-20250514
-```
+`memsync doctor` reports which backends in your chain are ready.
 
 ---
 
@@ -308,7 +318,7 @@ See `docs/global-memory-guide.md` for a complete guide.
 - **Concurrent writes:** Running `memsync refresh` or `memsync harvest` on two machines simultaneously results in the last write winning. The losing write's backup is in `backups/`. Risk is low since writes are infrequent.
 - **Max memory size:** The memory file is kept under ~400 lines. Very dense files may hit the 4096 token response limit — reduce the file size if you see truncation errors.
 - **Harvest reads local sessions only:** `~/.claude/projects/` is machine-local and not synced. The nightly harvest job runs on whichever machine has the session files. On machines without Claude Code (e.g. a Pi), the harvest job skips silently.
-- **API costs:** memsync uses the Anthropic API (pay-per-token), separate from a Claude Max subscription. Typical usage is ~$3–10/month. Track it with `memsync usage`.
+- **Subscription rate limits:** the default backends share your Claude Code and Gemini CLI usage limits. A large overnight harvest counts against the same quota as your interactive sessions; memsync falls through to the next backend if one is rate-limited.
 
 ---
 

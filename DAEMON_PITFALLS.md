@@ -25,17 +25,14 @@ payload to the API wastes tokens and risks producing hallucinated changes.
 
 ---
 
-## 3. systemd unit file and API key exposure
+## 3. systemd unit must run as the user, not root
 
-The generated systemd unit file includes `Environment=ANTHROPIC_API_KEY=...`
-as a placeholder. Unit files in `/etc/systemd/system/` are world-readable by default.
+The default LLM backends are CLI tools (`claude`, `gemini`) whose logins live in
+a user's home directory. A unit in `/etc/systemd/system/` with no `User=` runs
+as root, cannot see those logins, and falls through to Ollama or fails outright.
 
-Two mitigations to document clearly:
-- Use `systemctl edit memsync` to create a drop-in override file (mode 600)
-- Use `EnvironmentFile=/etc/memsync/secrets` pointing to a mode 600 file
-
-Do not suggest storing the real key in the main unit file.
-Print a prominent warning after `memsync daemon install` on Linux.
+`memsync daemon install` writes `User=$SUDO_USER` into the unit and warns if it
+could not. memsync needs no API key, so the unit carries no secrets.
 
 ---
 
