@@ -14,7 +14,6 @@ from unittest.mock import patch
 import pytest
 
 from memsync.config import Config, DaemonConfig
-from memsync.runlog import run_record_only_ahead
 from memsync.daemon.scheduler import (
     _daemon_llm_config,
     build_scheduler,
@@ -24,6 +23,7 @@ from memsync.daemon.scheduler import (
     job_nightly_refresh,
     job_weekly_digest,
 )
+from memsync.runlog import run_record_only_ahead
 
 # ---------------------------------------------------------------------------
 # Fixtures
