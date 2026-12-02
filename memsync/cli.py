@@ -606,6 +606,10 @@ def _cmd_refresh_locked(args: argparse.Namespace, config: Config) -> int:
             "Memory file was NOT updated. Try reducing your notes or memory file size.",
             file=sys.stderr,
         )
+        _run_fail(
+            reasons=["LLM response truncated (hit max_tokens)"],
+            error_class="TruncatedResponse",
+        )
         return 5
 
     if result.get("malformed"):
@@ -616,6 +620,13 @@ def _cmd_refresh_locked(args: argparse.Namespace, config: Config) -> int:
             file=sys.stderr,
         )
         print(result["updated_content"], file=sys.stderr)
+        _run_fail(
+            reasons=[
+                "LLM response malformed: does not look like a memory file "
+                "(missing leading # or <!--)"
+            ],
+            error_class="MalformedResponse",
+        )
         return 6
 
     if not result["changed"]:
