@@ -136,37 +136,47 @@ memory, and a wrong entry is catchable the week it appears.
 
 ---
 
-## 7. Record why a run failed, not just that it failed (added 2026-12-01)
+## 7. Record why a run failed, where every machine can see it
 
-**Why.** On 2026-12-01 the nightly harvest on an always-on host exited 1 after
-17 minutes. systemd kept the exit code. Nothing kept the reason: the user
-journal on that host is volatile, the daemon log stopped covering harvest when
-harvest moved to its own timer, and the wrapper that runs it logs somewhere
-memsync does not own. The failure was found by accident, a day later, while
-checking something else.
+**Why.** An always-on host's nightly harvest exited 1 every night with no
+reason recorded anywhere memsync owns. The cause was the memory store's git
+sync failing (the store was 41 commits ahead and 26 behind its origin, so
+`pull --rebase` could not apply) after the memory write had already committed
+locally. Scheduled runs left no run record at all, run records carried no
+outcome or reason, sync failures were only logged, and neither `status` nor
+`doctor` could say "the last run failed" or "the store diverged".
 
-The backend waterfall already produces the right text. When every backend
-fails, `LLMError` carries one line per backend saying why. That text reaches
-stderr and then disappears.
+**Implemented.** Extended the existing `append_run` mechanism instead of adding
+a `runs.jsonl`. `usage.jsonl` is already in the synced store with `merge=union`,
+so run records from every machine reach every other machine through the sync
+that exists, with the merge rule that exists. A second file would have needed
+its own merge rule and its own discovery path to give the same answer, and a
+second thing for `doctor` to forget to check.
 
-**Approach.**
+- Every scheduled job run (`job_nightly_harvest`, `job_nightly_refresh`) and
+  every `harvest --auto`, `harvest --all` and `refresh` run writes exactly one
+  `<command>_run` record, on success and on failure. New fields: `outcome`
+  (`ok`, `no_change`, `failed`, `sync_failed`), `source` (`scheduler`, `auto`,
+  `manual`), `duration_s`, and on failure `error_class` plus `reasons`. Existing
+  fields (`sessions`, `updated`, `errors`, `duration_ms`) are unchanged.
+- `reasons` is a list of at most 10 strings of at most 300 characters. An
+  `LLMError` from the backend waterfall is split into one reason per backend.
+  Reasons hold exception class names and error text only, never transcript or
+  memory content.
+- When the memory write succeeded but the store sync failed, the outcome is
+  `sync_failed`, the reasons carry the store's message, and `ahead` / `behind`
+  come from a read-only `git rev-list --left-right --count HEAD...@{u}`.
+- `memsync status` prints a "Last runs:" block (latest record per machine and
+  command). `memsync doctor` has a "Recent runs" check that fails when the
+  latest scheduled or auto run on any machine failed or sync-failed within the
+  last 7 days, and passes when there are no records. The existing "Store in
+  sync" check already reports a diverged store.
+- Recording is wrapped so it can never change what a job does: failures in it
+  are logged and swallowed, and exit codes are unchanged.
 
-1. Every scheduled or `--auto` run appends one record to a `runs.jsonl` in the
-   synced store: timestamp, machine, command, outcome (`ok`, `no_change`,
-   `failed`), duration, sessions processed, and on failure the exception class
-   plus the per-backend reasons, truncated. Same shape and `merge=union`
-   treatment as `usage.jsonl`, so every machine's failures land in one place.
-2. Never put transcript or memory content in a failure record. Reasons only.
-3. `memsync status` shows the last run per machine and its outcome;
-   `memsync doctor` fails its check when the most recent scheduled run on any
-   machine failed, or when no run has succeeded in 48 hours.
-4. Separately, on hosts that run memsync under systemd, document turning on a
-   persistent journal so unit-level failures (crash before Python starts, OOM
-   kill, timeout) survive a reboot too.
-
-**Effort.** Half a day for 1 to 3. **Done when** a failed overnight run can be
-explained the next morning from `memsync status` on any machine, without
-logging into the host that failed.
+**Left alone.** Sync behaviour itself. The record is written after the sync it
+describes and then committed and pushed in a small follow-up commit, so the
+store is still left clean.
 
 ---
 

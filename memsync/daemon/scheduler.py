@@ -23,6 +23,7 @@ from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from memsync.config import Config
+from memsync.runlog import RunRecord, commit_hook, reasons_from_message
 
 logger = logging.getLogger("memsync.daemon")
 
@@ -114,7 +115,7 @@ def build_scheduler(
     return scheduler
 
 
-def _snapshot_store(config: Config, memory_root: Path, job: str) -> None:
+def _snapshot_store(config: Config, memory_root: Path, job: str) -> list[tuple[str, str]]:
     """
     Commit and sync the store after a scheduled write.
 
@@ -125,23 +126,28 @@ def _snapshot_store(config: Config, memory_root: Path, job: str) -> None:
     stopped.
 
     Never raises: a memory write that already succeeded must not be reported as
-    a failed job because git was.
+    a failed job because git was. Returns the sync report so the caller can put
+    a sync failure in the run record; an autosync that itself raised is reported
+    as one error entry.
     """
     if not config.git_enabled:
-        return
+        return []
     from memsync import store
 
     try:
         report = store.autosync(memory_root, f"memsync: {job}", remote=config.git_autosync)
-    except Exception:
+    except Exception as exc:
         logger.exception("%s: store autosync failed (the memory write succeeded)", job)
-        return
+        return [("error", f"autosync raised {type(exc).__name__}: {exc}")]
     for level, text in report:
         log = logger.warning if level == "error" else logger.info
         log("%s: store %s", job, text)
+    return report
 
 
-def _pull_before_write(config: Config, memory_root: Path, job: str) -> bool:
+def _pull_before_write(
+    config: Config, memory_root: Path, job: str, run: RunRecord | None = None
+) -> bool:
     """
     Pull the store before a scheduled job reads it. False means skip the job.
 
@@ -162,6 +168,8 @@ def _pull_before_write(config: Config, memory_root: Path, job: str) -> bool:
             "%s: could not bring the store up to date (%s); skipping this run, "
             "nothing written", job, exc,
         )
+        if run is not None:
+            run.fail(exc)
         return False
     return True
 
@@ -179,6 +187,8 @@ def job_nightly_refresh(config: Config) -> None:
     from memsync.providers import get_provider
     from memsync.sync import load_or_init_archive, refresh_memory_content
 
+    run = RunRecord("refresh", "scheduler")
+    commit_hook(run, "nightly_refresh", config.git_enabled, config.git_autosync)
     try:
         provider = get_provider(config.provider)
         sync_root = config.sync_root or provider.detect()
@@ -187,21 +197,25 @@ def job_nightly_refresh(config: Config) -> None:
             return
 
         memory_root = provider.get_memory_root(sync_root)
+        run.memory_root = memory_root
         today = date.today().strftime("%Y-%m-%d")
         session_log = memory_root / "sessions" / f"{today}.md"
 
         if not session_log.exists():
             logger.debug("nightly_refresh: no session log for %s, skipping", today)
+            run.skip("no session log for today")
             return
 
         notes = session_log.read_text(encoding="utf-8").strip()
         if not notes:
             logger.debug("nightly_refresh: session log empty for %s, skipping", today)
+            run.skip("session log empty")
             return
 
         memory_path = memory_root / "GLOBAL_MEMORY.md"
         if not memory_path.exists():
             logger.warning("nightly_refresh: GLOBAL_MEMORY.md not found, skipping")
+            run.fail(reasons=["GLOBAL_MEMORY.md not found"], error_class="FileNotFoundError")
             return
 
         archive_path = memory_root / "MEMORY_ARCHIVE.md"
@@ -214,7 +228,7 @@ def job_nightly_refresh(config: Config) -> None:
 
         try:
             with store_lock(memory_root, config.daemon.harvest_lock_stale_seconds):
-                if not _pull_before_write(config, memory_root, "nightly_refresh"):
+                if not _pull_before_write(config, memory_root, "nightly_refresh", run):
                     return
                 current_memory = memory_path.read_text(encoding="utf-8")
                 current_cold = load_or_init_archive(archive_path)
@@ -222,6 +236,7 @@ def job_nightly_refresh(config: Config) -> None:
                 result = refresh_memory_content(notes, current_memory, llm_config, current_cold)
 
                 if result["changed"]:
+                    run.changed = True
                     backup(memory_path, memory_root / "backups")
                     memory_path.write_text(result["updated_content"], encoding="utf-8")
                     sync_resident(memory_path, config)
@@ -234,6 +249,7 @@ def job_nightly_refresh(config: Config) -> None:
                     logger.info("nightly_refresh: no changes for %s", today)
         except LockHeld as exc:
             logger.warning("nightly_refresh: %s, skipping this run", exc)
+            run.skip(f"store lock held: {exc}")
             return
 
         # Audit journal — log every refresh attempt, not just successful writes,
@@ -253,10 +269,13 @@ def job_nightly_refresh(config: Config) -> None:
         # Unconditional, not gated on `changed`: a no-op night is still the
         # right moment to pull whatever the other machines wrote, and to push a
         # commit an earlier run left behind when the remote was unreachable.
-        _snapshot_store(config, memory_root, "nightly_refresh")
+        run.sync_report = _snapshot_store(config, memory_root, "nightly_refresh")
 
-    except Exception:
+    except Exception as exc:
         logger.exception("nightly_refresh: unexpected error")
+        run.fail(exc)
+    finally:
+        run.finish()
 
 
 def job_nightly_harvest(config: Config) -> None:
@@ -282,6 +301,8 @@ def job_nightly_harvest(config: Config) -> None:
 
     lock_info = None
     lock_root = None
+    run = RunRecord("harvest", "scheduler")
+    commit_hook(run, "nightly_harvest", config.git_enabled, config.git_autosync)
     try:
         started_at = time.monotonic()
         provider = get_provider(config.provider)
@@ -291,9 +312,11 @@ def job_nightly_harvest(config: Config) -> None:
             return
 
         memory_root = provider.get_memory_root(sync_root)
+        run.memory_root = memory_root
         memory_path = memory_root / "GLOBAL_MEMORY.md"
         if not memory_path.exists():
             logger.warning("nightly_harvest: GLOBAL_MEMORY.md not found, skipping")
+            run.fail(reasons=["GLOBAL_MEMORY.md not found"], error_class="FileNotFoundError")
             return
 
         # Advisory cross-machine lock: if another machine is mid-harvest into the
@@ -305,10 +328,11 @@ def job_nightly_harvest(config: Config) -> None:
             lock_root = memory_root
         except LockHeld as exc:
             logger.warning("nightly_harvest: %s — skipping this run", exc)
+            run.skip(f"store lock held: {exc}")
             return
 
         # The finally below releases the lock on this early return too.
-        if not _pull_before_write(config, memory_root, "nightly_harvest"):
+        if not _pull_before_write(config, memory_root, "nightly_harvest", run):
             return
 
         # Resolve projects roots — configurable so users can point at mounted or
@@ -323,6 +347,7 @@ def job_nightly_harvest(config: Config) -> None:
                 "nightly_harvest: no session dirs found at %s, skipping",
                 ", ".join(str(root) for root in roots + codex_roots),
             )
+            run.skip("no session directories found")
             return
         for root in roots:
             if not root.exists():
@@ -334,7 +359,8 @@ def job_nightly_harvest(config: Config) -> None:
         # Collect all unharvested sessions across all project subdirectories
         try:
             harvested = load_harvested_index(memory_root)
-        except HarvestIndexError:
+        except HarvestIndexError as exc:
+            run.fail(exc)
             # Skip the run rather than re-harvesting the whole backlog. The next
             # run picks up automatically once the index is repaired.
             logger.exception("nightly_harvest: harvest index unreadable, skipping run")
@@ -345,6 +371,7 @@ def job_nightly_harvest(config: Config) -> None:
 
         if not new_sessions:
             logger.debug("nightly_harvest: no new sessions to process")
+            run.set(sessions=0)
             return
 
         max_sessions = config.daemon.harvest_max_sessions_per_run
@@ -357,6 +384,7 @@ def job_nightly_harvest(config: Config) -> None:
             new_sessions = new_sessions[:max_sessions]
 
         logger.info("nightly_harvest: processing %d new session(s)", len(new_sessions))
+        run.set(sessions=len(new_sessions))
 
         # Batched harvest: extract from every session, then merge ONCE. The merge
         # regenerates the full hot layer (~minutes), so a per-session merge blows
@@ -388,10 +416,12 @@ def job_nightly_harvest(config: Config) -> None:
             result = harvest_sessions_batched(
                 sessions, current_memory, llm_config, current_cold, deadline=deadline
             )
-        except Exception:
+        except Exception as exc:
             logger.warning(
                 "nightly_harvest: batched merge failed — sessions will retry next run"
             )
+            run.fail(exc)
+            run.set(errors=1)
             result = None
 
         if result is not None:
@@ -401,10 +431,31 @@ def job_nightly_harvest(config: Config) -> None:
                     "nightly_harvest: merge response %s — skipping write",
                     "truncated" if result.get("truncated") else "malformed",
                 )
+                run.fail(reasons=[
+                    "merge response "
+                    + ("truncated" if result.get("truncated") else "malformed")
+                    + ", batch not written"
+                ])
+                run.set(errors=1)
             else:
                 for sid in result.get("harvested_ids", []):
                     harvested[sid] = message_counts.get(sid, 0)
+                run.set(updated=len(result.get("harvested_ids", [])))
+                failed_ids = result.get("failed_ids", [])
+                if failed_ids:
+                    run.set(errors=len(failed_ids))
+                    # Same rule as the CLI's exit code: failures only fail the
+                    # run when nothing was written. Partial success is ok.
+                    if not result["changed"]:
+                        failure_errors = result.get("failure_errors") or []
+                        if failure_errors:
+                            for message in failure_errors:
+                                run.fail(reasons=reasons_from_message(message))
+                        else:
+                            run.fail(reasons=[reason for _sid, reason in failed_ids[:3]])
+                        run.error_class = run.error_class or "LLMError"
                 if result["changed"]:
+                    run.changed = True
                     current_memory = result["updated_content"]
                     changed_any = True
                     if result.get("changed_cold") and result.get("updated_cold"):
@@ -451,15 +502,17 @@ def job_nightly_harvest(config: Config) -> None:
         # Inside the advisory lock on purpose: the commit describes the state
         # this run wrote, and releasing first would let another machine's
         # harvest land between the write and the commit.
-        _snapshot_store(config, memory_root, "nightly_harvest")
+        run.sync_report = _snapshot_store(config, memory_root, "nightly_harvest")
 
-    except Exception:
+    except Exception as exc:
         logger.exception("nightly_harvest: unexpected error")
+        run.fail(exc)
     finally:
         if lock_info is not None and lock_root is not None:
             from memsync.lock import release
 
             release(lock_root, lock_info)
+        run.finish()
 
 
 def job_backup_mirror(config: Config) -> None:

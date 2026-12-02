@@ -504,6 +504,18 @@ sudo journalctl -u memsync -f          # live log output
 sudo journalctl -u memsync --no-pager | tail -50   # last 50 lines
 ```
 
+Job outcomes are also recorded by memsync itself. Every nightly harvest and refresh writes one run record (outcome, duration, and the failure reasons if it failed) into the synced `usage.jsonl`, so `memsync status` shows the last run per machine and `memsync doctor` fails when the latest scheduled run failed. That covers failures inside a job. It cannot cover a failure of the service unit itself, such as the process crashing before a job starts, and those only appear in the journal.
+
+On Linux and Pi, many distributions keep the journal in memory only, so unit-level failures vanish at reboot, which is often exactly when you go looking for them. To keep them, enable a persistent journal:
+
+```bash
+sudo mkdir -p /var/log/journal
+sudo sed -i 's/^#\?Storage=.*/Storage=persistent/' /etc/systemd/journald.conf
+sudo systemctl restart systemd-journald
+```
+
+If `/etc/systemd/journald.conf` has no `Storage=` line, add `Storage=persistent` under the `[Journal]` heading. After that, `journalctl -u memsync -b -1` shows the previous boot.
+
 On Mac (launchd):
 ```bash
 cat ~/Library/Logs/memsync/memsync-daemon.log
