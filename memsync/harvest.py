@@ -132,37 +132,60 @@ def discover_sessions(
     """
     Every session under the given roots that still needs harvesting.
 
-    Claude sessions come first (root order, project dirs sorted, newest first
-    within a project), then Codex rollouts. Missing roots are skipped; callers
-    report them. A stem seen under two roots is returned once, since a machine
-    can both write a transcript locally and receive a synced copy of it.
+    Claude sessions (root order, project dirs sorted, newest first within a
+    project) and Codex rollouts are interleaved round-robin: claude[0],
+    codex[0], claude[1], codex[1], and so on, with the leftover of the longer
+    list appended once the shorter one runs out. Each source keeps its own
+    internal order. Callers cap every run at harvest_max_sessions_per_run, so
+    listing all Claude sessions first would let a Claude backlog larger than
+    the cap starve Codex rollouts indefinitely; interleaving guarantees each
+    source a share of every capped run.
+
+    Missing roots are skipped; callers report them. A stem seen under two
+    roots (or in both sources) is returned once, the first occurrence in
+    Claude-then-Codex order winning, since a machine can both write a
+    transcript locally and receive a synced copy of it.
 
     include_grown re-queues a harvested session whose message count has grown
     since, at the price of re-reading every harvested transcript.
     """
-    candidates: list[Path] = []
+    claude_candidates: list[Path] = []
     for root in claude_roots:
         if not root.is_dir():
             continue
         for project_dir in sorted(root.iterdir()):
             if project_dir.is_dir():
-                candidates.extend(list_sessions(project_dir))
+                claude_candidates.extend(list_sessions(project_dir))
+    codex_candidates: list[Path] = []
     for root in codex_roots:
-        candidates.extend(list_codex_sessions(root))
+        codex_candidates.extend(list_codex_sessions(root))
+
+    seen_stems: set[str] = set()
+
+    def _needs_harvest(candidates: list[Path]) -> list[Path]:
+        queued: list[Path] = []
+        for session_path in candidates:
+            if session_path.stem in seen_stems:
+                continue
+            seen_stems.add(session_path.stem)
+            stored = harvested.get(session_path.stem)
+            if stored is None:
+                queued.append(session_path)
+            elif include_grown and stored >= 0:
+                _, current_count = read_session_transcript(session_path)
+                if current_count > stored:
+                    queued.append(session_path)
+        return queued
+
+    claude_queue = _needs_harvest(claude_candidates)
+    codex_queue = _needs_harvest(codex_candidates)
 
     new_sessions: list[Path] = []
-    seen_stems: set[str] = set()
-    for session_path in candidates:
-        if session_path.stem in seen_stems:
-            continue
-        seen_stems.add(session_path.stem)
-        stored = harvested.get(session_path.stem)
-        if stored is None:
-            new_sessions.append(session_path)
-        elif include_grown and stored >= 0:
-            _, current_count = read_session_transcript(session_path)
-            if current_count > stored:
-                new_sessions.append(session_path)
+    for i in range(max(len(claude_queue), len(codex_queue))):
+        if i < len(claude_queue):
+            new_sessions.append(claude_queue[i])
+        if i < len(codex_queue):
+            new_sessions.append(codex_queue[i])
     return new_sessions
 
 
