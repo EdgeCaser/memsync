@@ -1155,10 +1155,18 @@ def _cmd_harvest_session(
     if not args.auto:
         print("Harvesting session...", end=" ", flush=True)
 
+    # Start the run record only once the model is about to be called. The
+    # SessionEnd hook fires this path constantly, and the early returns above
+    # ("nothing new", "already harvested") would otherwise flood the log with
+    # no_change records. A dry run writes nothing, so it records nothing.
+    if not args.dry_run:
+        _begin_run("harvest", memory_root, "auto" if args.auto else "manual", config)
+
     try:
         result = harvest_memory_content(transcript, current_memory, config, current_cold)
     except LLMError as e:
         print(f"\nError: LLM request failed: {e}", file=sys.stderr)
+        _run_fail(e)
         return 5
 
     append_usage(
@@ -1204,6 +1212,10 @@ def _cmd_harvest_session(
             "Memory file was NOT updated.",
             file=sys.stderr,
         )
+        _run_fail(
+            reasons=["LLM response truncated (hit max_tokens)"],
+            error_class="TruncatedResponse",
+        )
         return 5
 
     if result.get("malformed"):
@@ -1214,6 +1226,13 @@ def _cmd_harvest_session(
             file=sys.stderr,
         )
         print(result["updated_content"], file=sys.stderr)
+        _run_fail(
+            reasons=[
+                "LLM response malformed: does not look like a memory file "
+                "(missing leading # or <!--)"
+            ],
+            error_class="MalformedResponse",
+        )
         return 6
 
     # Mark session as harvested with current message count
@@ -1227,6 +1246,8 @@ def _cmd_harvest_session(
 
     backup_path = backup(global_memory, memory_root / "backups")
     global_memory.write_text(result["updated_content"], encoding="utf-8")
+    if _ACTIVE_RUN is not None:
+        _ACTIVE_RUN.changed = True
     _sync_instruction_targets(global_memory, config)
 
     # Back up cold before overwrite — same safety net as hot.

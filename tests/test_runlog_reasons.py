@@ -134,3 +134,98 @@ class TestMalformedRefreshReason:
 
         (rec,) = _refresh_runs(memory_root)
         assert "Sorry" not in " ".join(rec["reasons"])
+
+
+# ---------------------------------------------------------------------------
+# Single-session harvest (`memsync harvest --session ...`, the SessionEnd hook)
+#
+# This path used to start no run record at all, so its failures were invisible
+# in usage.jsonl. It now starts one just before the model call.
+# ---------------------------------------------------------------------------
+
+SYNTHETIC_TRANSCRIPT = "user: tune the widget factory\nassistant: done"
+
+
+def _run_session_harvest(
+    cfg: Config, tmp_path: Path, mock_result=None, side_effect=None, extra=()
+) -> int:
+    project = tmp_path / "projects" / "widget-project"
+    project.mkdir(parents=True, exist_ok=True)
+    session = project / "widget-session.jsonl"
+    session.write_text("{}\n", encoding="utf-8")
+    argv = [
+        "memsync", "harvest", "--auto",
+        "--project", str(project), "--session", str(session), *extra,
+    ]
+    with (
+        patch.object(sys, "argv", argv),
+        patch.object(Config, "load", return_value=cfg),
+        patch("memsync.cli.read_session_transcript", return_value=(SYNTHETIC_TRANSCRIPT, 4)),
+        patch(
+            "memsync.cli.harvest_memory_content",
+            return_value=mock_result, side_effect=side_effect,
+        ),
+        pytest.raises(SystemExit) as excinfo,
+    ):
+        cli.main()
+    return excinfo.value.code
+
+
+def _harvest_runs(memory_root: Path) -> list[dict]:
+    return [e for e in load_usage(memory_root) if e.get("command") == "harvest_run"]
+
+
+class TestSessionHarvestReasons:
+    def test_truncated_records_specific_reason(self, store_cfg, host, tmp_path):
+        cfg, memory_root = store_cfg
+        code = _run_session_harvest(cfg, tmp_path, _base(truncated=True))
+
+        assert code == 5
+        (rec,) = _harvest_runs(memory_root)
+        assert rec["outcome"] == "failed"
+        assert rec["source"] == "auto"
+        assert rec["error_class"] == "TruncatedResponse"
+        assert rec["reasons"] == ["LLM response truncated (hit max_tokens)"]
+
+    def test_malformed_records_specific_reason_without_echo(self, store_cfg, host, tmp_path):
+        cfg, memory_root = store_cfg
+        code = _run_session_harvest(
+            cfg, tmp_path, _base(malformed=True, updated_content="Sorry, widget refusal.")
+        )
+
+        assert code == 6
+        (rec,) = _harvest_runs(memory_root)
+        assert rec["error_class"] == "MalformedResponse"
+        assert rec["reasons"][0].startswith("LLM response malformed:")
+        assert "Sorry" not in " ".join(rec["reasons"])
+
+    def test_llm_error_is_recorded(self, store_cfg, host, tmp_path):
+        from memsync.llm import LLMError
+
+        cfg, memory_root = store_cfg
+        code = _run_session_harvest(
+            cfg, tmp_path, side_effect=LLMError("widget backend unavailable")
+        )
+
+        assert code == 5
+        (rec,) = _harvest_runs(memory_root)
+        assert rec["outcome"] == "failed"
+        assert not rec["reasons"][0].startswith("exit code")
+
+    def test_successful_write_is_ok(self, store_cfg, host, tmp_path):
+        cfg, memory_root = store_cfg
+        new = "# Global Memory\n\n## Hard constraints\n- Always test\n- Widgets ship on Fridays\n"
+        code = _run_session_harvest(cfg, tmp_path, _base(changed=True, updated_content=new))
+
+        assert code == 0
+        (rec,) = _harvest_runs(memory_root)
+        assert rec["outcome"] == "ok"
+
+    def test_dry_run_records_nothing(self, store_cfg, host, tmp_path):
+        cfg, memory_root = store_cfg
+        code = _run_session_harvest(
+            cfg, tmp_path, _base(truncated=True), extra=("--dry-run",)
+        )
+
+        assert code == 0
+        assert _harvest_runs(memory_root) == []
