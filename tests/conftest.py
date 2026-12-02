@@ -14,6 +14,24 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 
+@pytest.fixture(autouse=True)
+def _isolated_home(tmp_path_factory, monkeypatch):
+    """
+    Point the home directory at a throwaway folder for every test.
+
+    Projection output defaults to ~/.claude/memsync and the memory skill to
+    ~/.claude/skills/memsync-memory, and topic writing deletes files it does not
+    expect. A test that enables projection without pinning those paths would
+    rewrite, and prune, the real memory skill of whoever runs the suite. Since
+    the drift check started regenerating stale projections, that stopped being
+    hypothetical, so the guard is global rather than per fixture.
+    """
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
+
+
 @pytest.fixture
 def tmp_config(tmp_path, monkeypatch):
     """
