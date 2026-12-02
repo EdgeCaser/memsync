@@ -159,6 +159,22 @@ def test_archive_split_across_heading_levels():
     assert by_title["Rollback checklist"] == "Verify the sprocket inventory before any rollback."
 
 
+def test_archive_ignores_hash_lines_inside_code_fences():
+    """A '# comment' in a fenced shell snippet must not start a new section."""
+    text = (
+        "## Gadget Labs deploy\n"
+        "Steps we used:\n"
+        "```bash\n"
+        "# restart the sprocket service\n"
+        "systemctl restart sprocket\n"
+        "```\n"
+        "Worked first time.\n"
+    )
+    sections = context.archive_sections(text)
+    assert [s.title for s in sections] == ["Gadget Labs deploy"]
+    assert "Worked first time." in sections[0].body
+
+
 def test_archive_sections_skip_empty_bodies():
     assert context.archive_sections("## Empty\n\n## Full\ntext\n") == [
         _sec("Full", "text")

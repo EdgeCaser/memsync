@@ -100,7 +100,16 @@ def archive_sections(text: str) -> list[MemorySection]:
     """
     headings: list[tuple[int, int, str]] = []  # (line index, level, title)
     lines = text.splitlines()
+    in_fence = False
     for index, line in enumerate(lines):
+        # A "# comment" inside a fenced code block is not a heading. Archived
+        # sessions often quote shell snippets, and splitting there would cut
+        # a section in half.
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
         match = _HEADING_RE.match(line)
         if match:
             headings.append((index, len(match.group(1)), match.group(2)))
