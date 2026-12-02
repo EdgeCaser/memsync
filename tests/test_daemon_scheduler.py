@@ -718,7 +718,12 @@ class TestJobDriftCheck:
         so the alert fired every interval on a correctly-synced machine."""
         import dataclasses
 
-        cfg = dataclasses.replace(daemon_config, projection_enabled=True)
+        cfg = dataclasses.replace(
+            daemon_config,
+            projection_enabled=True,
+            projection_root=tmp_path / "local",
+            skill_root=tmp_path / "skills" / "memsync-memory",
+        )
         core = tmp_path / "CLAUDE_CORE.md"
         core.write_text("# projected core", encoding="utf-8")
 

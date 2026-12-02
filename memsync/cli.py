@@ -174,7 +174,7 @@ _ACTIVE_RUN: RunRecord | None = None
 def _begin_run(command: str, memory_root: Path, source: str, config: Config) -> None:
     global _ACTIVE_RUN
     _ACTIVE_RUN = RunRecord(command, source, memory_root)
-    commit_hook(_ACTIVE_RUN, command, config.git_enabled, config.git_autosync)
+    commit_hook(_ACTIVE_RUN, command, config.git_enabled, config.git_autosync, config=config)
 
 
 def _run_fail(
@@ -1643,7 +1643,24 @@ def _snapshot_store(
     report = store.autosync(memory_root, message, remote=config.git_autosync)
     for level, text in report:
         print(f"  store: {text}", file=sys.stderr if level == "error" else sys.stdout)
+    _refresh_resident_after_pull(config, memory_root)
     return report
+
+
+def _refresh_resident_after_pull(config: Config, memory_root: Path) -> None:
+    """
+    Re-project if a pull brought in memory this machine has not projected.
+
+    A pull rewrites GLOBAL_MEMORY.md behind sync_resident's back: autosync pulls
+    after the write has already been projected, and `store sync` never projects
+    at all. Without this, another machine's edit sits in the store while
+    CLAUDE.md keeps the old text until some later local write.
+    """
+    from memsync.projection import refresh_resident_if_stale
+
+    reason = refresh_resident_if_stale(memory_root / "GLOBAL_MEMORY.md", config)
+    if reason:
+        print(f"  resident context refreshed ({reason})")
 
 
 def cmd_store(args: argparse.Namespace, config: Config) -> int:
@@ -1689,6 +1706,7 @@ def cmd_store(args: argparse.Namespace, config: Config) -> int:
         except store.StoreError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
+        _refresh_resident_after_pull(config, memory_root)
         return 0
 
     st = store.status(memory_root)
@@ -2230,6 +2248,23 @@ def cmd_doctor(args: argparse.Namespace, config: Config) -> int:
             )
             detail = f"{target} → {'synced' if synced else 'not synced (run memsync init)'}"
             checks.append((f"{label} synced", synced, detail))
+
+        # The targets can match the core while both are older than the source:
+        # a pull changes GLOBAL_MEMORY.md without re-projecting. Compare with a
+        # fresh projection so that case fails here instead of reading "synced".
+        if global_memory.exists():
+            from memsync.projection import resident_staleness
+
+            try:
+                stale = resident_staleness(global_memory, config)
+            except Exception as exc:  # noqa: BLE001 - a check must not crash doctor
+                stale = f"could not compare ({type(exc).__name__}: {exc})"
+            checks.append((
+                "Resident context current",
+                stale is None,
+                "matches GLOBAL_MEMORY.md" if stale is None
+                else f"{stale}; run memsync project",
+            ))
 
         # 6. Store in step with its remote. A store that diverged fails every
         # later sync the same way, and nothing else says so: on 2026-10-23 a

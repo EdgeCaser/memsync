@@ -142,6 +142,14 @@ def _snapshot_store(config: Config, memory_root: Path, job: str) -> list[tuple[s
     for level, text in report:
         log = logger.warning if level == "error" else logger.info
         log("%s: store %s", job, text)
+    if config.git_autosync:
+        # The pull above can bring in another machine's memory after this job
+        # already projected its own write; see projection.resident_staleness.
+        from memsync.projection import refresh_resident_if_stale
+
+        reason = refresh_resident_if_stale(memory_root / "GLOBAL_MEMORY.md", config)
+        if reason:
+            logger.info("%s: resident context refreshed after pull (%s)", job, reason)
     return report
 
 
@@ -188,7 +196,7 @@ def job_nightly_refresh(config: Config) -> None:
     from memsync.sync import load_or_init_archive, refresh_memory_content
 
     run = RunRecord("refresh", "scheduler")
-    commit_hook(run, "nightly_refresh", config.git_enabled, config.git_autosync)
+    commit_hook(run, "nightly_refresh", config.git_enabled, config.git_autosync, config=config)
     try:
         provider = get_provider(config.provider)
         sync_root = config.sync_root or provider.detect()
@@ -302,7 +310,7 @@ def job_nightly_harvest(config: Config) -> None:
     lock_info = None
     lock_root = None
     run = RunRecord("harvest", "scheduler")
-    commit_hook(run, "nightly_harvest", config.git_enabled, config.git_autosync)
+    commit_hook(run, "nightly_harvest", config.git_enabled, config.git_autosync, config=config)
     try:
         started_at = time.monotonic()
         provider = get_provider(config.provider)
@@ -574,6 +582,17 @@ def job_drift_check(config: Config) -> None:
         if not memory_path.exists():
             return
 
+        # Heal first. The usual cause of drift is not a broken target but a
+        # pull (manual `store sync`, a scheduled git pull outside memsync) that
+        # changed GLOBAL_MEMORY.md without re-projecting; regenerating from the
+        # source is exactly what any write would do. Only what is still out of
+        # sync afterwards is worth an alert.
+        from memsync.projection import refresh_resident_if_stale
+
+        healed = refresh_resident_if_stale(memory_path, config)
+        if healed:
+            logger.info("drift_check: resident context refreshed (%s)", healed)
+
         # Compare against whatever projection.sync_resident actually writes.
         # With projection on that is the generated core, not GLOBAL_MEMORY.md;
         # checking the source instead reports every projection-enabled install
@@ -591,21 +610,26 @@ def job_drift_check(config: Config) -> None:
             for label, path in instruction_targets(config)
             if not target_is_synced(expected_source, label, path)
         ]
-        if stale:
-            lines = [
-                f"{label} at {path} does not match {expected_source.name} "
-                f"at {expected_source}."
-                for label, path in stale
-            ]
+        lines = [
+            f"{label} at {path} does not match {expected_source.name} "
+            f"at {expected_source}."
+            for label, path in stale
+        ]
+        # Targets can match a core that is itself older than the source; that
+        # survives the heal above only when regenerating failed.
+        if config.projection_enabled:
+            from memsync.projection import resident_staleness
+
+            remaining = resident_staleness(memory_path, config)
+            if remaining and not stale:
+                lines.append(f"Resident context is stale after a refresh attempt: {remaining}.")
+        if lines:
             notify(
                 config,
                 subject="memsync: instruction target is out of sync",
                 body="\n".join(lines) + "\nRun: memsync refresh to resync.",
             )
-            logger.warning(
-                "drift_check: out of sync targets: %s",
-                ", ".join(label for label, _ in stale),
-            )
+            logger.warning("drift_check: out of sync: %s", " ".join(lines))
         else:
             logger.debug("drift_check: all instruction targets are in sync")
 

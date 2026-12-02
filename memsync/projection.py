@@ -503,3 +503,79 @@ def sync_resident(memory_path: Path, config: Config) -> None:
         source = core_path(config)
 
     sync_targets(source, instruction_targets(config))
+
+
+def _read(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def resident_staleness(memory_path: Path, config: Config) -> str | None:
+    """
+    Why the resident context no longer matches GLOBAL_MEMORY.md, or None.
+
+    Compares what is on disk with a fresh projection of the source, not the
+    targets with the core. The second check is what doctor used to do, and it
+    passes whenever the core and CLAUDE.md are equally stale: on 2026-12-02 a
+    store merge was pulled onto two machines, both kept the old constraints
+    until `memsync project` ran by hand, and doctor reported "synced" on both.
+    A pull changes GLOBAL_MEMORY.md without going through sync_resident, so
+    the source is the only thing worth comparing against.
+
+    Topic files and SKILL.md are compared too: an edit to a project section
+    changes only its topic, never the core.
+    """
+    from memsync.claude_md import target_is_synced
+    from memsync.config import instruction_targets
+
+    source = _read(memory_path)
+    if source is None:
+        return None
+    if not config.projection_enabled:
+        for label, target in instruction_targets(config):
+            if not target_is_synced(memory_path, label, Path(target).expanduser()):
+                return f"{label} does not match GLOBAL_MEMORY.md"
+        return None
+
+    projection = build_projection(source, config, topics_path(config))
+    if _read(core_path(config)) != projection.core:
+        return "the core is older than GLOBAL_MEMORY.md"
+    topics_dir = topics_path(config)
+    expected = {f"{t.slug}.md": t.content for t in projection.topics}
+    on_disk = {p.name for p in topics_dir.glob("*.md")} if topics_dir.is_dir() else set()
+    if on_disk != set(expected):
+        return "the topic files do not match GLOBAL_MEMORY.md's sections"
+    for name, content in expected.items():
+        if _read(topics_dir / name) != content:
+            return f"topic {name} is older than GLOBAL_MEMORY.md"
+    if config.skill_enabled and (
+        _read(skill_root(config) / "SKILL.md") != render_skill(projection, config)
+    ):
+        return "SKILL.md is older than GLOBAL_MEMORY.md"
+    for label, target in instruction_targets(config):
+        if not target_is_synced(core_path(config), label, Path(target).expanduser()):
+            return f"{label} does not match the core"
+    return None
+
+
+def refresh_resident_if_stale(memory_path: Path, config: Config) -> str | None:
+    """
+    Re-project and resync when GLOBAL_MEMORY.md changed without a local write.
+
+    Call after anything that pulls the store. Returns the reason it refreshed,
+    or None when everything was current. Never raises: this runs after work
+    that already succeeded, and a stale CLAUDE.md is not worth failing it for.
+    """
+    import logging
+
+    try:
+        reason = resident_staleness(memory_path, config)
+        if reason is None:
+            return None
+        sync_resident(memory_path, config)
+        return reason
+    except Exception:  # noqa: BLE001 - best effort; the caller's work succeeded
+        logging.getLogger(__name__).exception("could not refresh resident context")
+        return None

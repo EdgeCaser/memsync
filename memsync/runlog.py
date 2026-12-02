@@ -28,6 +28,10 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from memsync.config import Config
 
 logger = logging.getLogger(__name__)
 
@@ -117,13 +121,19 @@ def store_ahead_behind(memory_root: Path) -> tuple[int, int] | None:
         return None
 
 
-def commit_hook(run: RunRecord, job: str, git_enabled: bool, remote: bool) -> None:
+def commit_hook(
+    run: RunRecord, job: str, git_enabled: bool, remote: bool, config: Config | None = None
+) -> None:
     """
     Install a post_write hook that commits the run record into the store.
 
     The record is written after the sync it reports on, so without this every
     run would leave the store dirty. A sync_failed run only commits locally:
     the sync just failed, and repeating it adds nothing.
+
+    With a config, the hook also re-projects when its pull brought in memory
+    from another machine. A run that changed nothing (a harvest with no new
+    sessions) is otherwise the last thing to pull, and nothing projects after it.
     """
     if not git_enabled:
         return
@@ -138,6 +148,10 @@ def commit_hook(run: RunRecord, job: str, git_enabled: bool, remote: bool) -> No
             store.snapshot(run.memory_root, message)
         else:
             store.autosync(run.memory_root, message, remote=remote)
+            if config is not None and remote:
+                from memsync.projection import refresh_resident_if_stale
+
+                refresh_resident_if_stale(run.memory_root / "GLOBAL_MEMORY.md", config)
 
     run.post_write = _hook
 
