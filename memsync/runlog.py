@@ -117,13 +117,54 @@ def store_ahead_behind(memory_root: Path) -> tuple[int, int] | None:
         return None
 
 
+def run_record_only_ahead(memory_root: Path) -> int:
+    """
+    How many unpushed commits (`@{u}..HEAD`) are nothing but run records.
+
+    A run record commit changes only `usage.jsonl` (at the store root) and has a
+    subject of `memsync: <job> run record`. Healthy runs commit locally and let
+    the next normal sync push them, so doctor and status need to tell those
+    apart from real unpushed work. Read-only, no shell, bounded by a timeout.
+    Returns 0 on any error (no repo, no upstream, no git, a timeout), which
+    falls back to treating every unpushed commit as real work. A merge commit
+    lists no files, so it never counts.
+    """
+    import os
+
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(memory_root), "log", "--no-merges", "--name-only",
+             "--format=%x01%s", "@{u}..HEAD"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=10, check=False,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+        )
+        if result.returncode != 0:
+            return 0
+        count = 0
+        for chunk in result.stdout.split("\x01")[1:]:
+            lines = [ln for ln in chunk.splitlines() if ln.strip()]
+            if not lines:
+                continue
+            subject, files = lines[0], lines[1:]
+            if (subject.startswith("memsync: ") and subject.endswith(" run record")
+                    and files and all(f == "usage.jsonl" for f in files)):
+                count += 1
+        return count
+    except Exception:  # noqa: BLE001 - diagnostics only
+        return 0
+
+
 def commit_hook(run: RunRecord, job: str, git_enabled: bool, remote: bool) -> None:
     """
     Install a post_write hook that commits the run record into the store.
 
     The record is written after the sync it reports on, so without this every
     run would leave the store dirty. A sync_failed run only commits locally:
-    the sync just failed, and repeating it adds nothing.
+    the sync just failed, and repeating it adds nothing. Healthy outcomes (ok,
+    no_change) also only commit locally: the record rides along with the next
+    normal sync instead of costing its own pull and push. Only a failed run is
+    pushed at once, so someone on another machine can see it.
     """
     if not git_enabled:
         return
@@ -134,7 +175,7 @@ def commit_hook(run: RunRecord, job: str, git_enabled: bool, remote: bool) -> No
         if run.memory_root is None:
             return
         message = f"memsync: {job} run record"
-        if outcome == "sync_failed":
+        if outcome in ("sync_failed", "ok", "no_change"):
             store.snapshot(run.memory_root, message)
         else:
             store.autosync(run.memory_root, message, remote=remote)

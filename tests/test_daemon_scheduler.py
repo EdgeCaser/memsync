@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from memsync.config import Config, DaemonConfig
+from memsync.runlog import run_record_only_ahead
 from memsync.daemon.scheduler import (
     _daemon_llm_config,
     build_scheduler,
@@ -476,9 +477,12 @@ class TestScheduledWritesReachTheStore:
             job_nightly_harvest(cfg)
 
         st = store.status(memory_root)
-        assert (st.dirty, st.ahead, st.behind) == (False, 0, 0)
+        # The memory commit was pushed by the job's own sync; only the healthy
+        # run record is left to ride along with the next one.
+        assert (st.dirty, st.ahead, st.behind) == (False, 1, 0)
+        assert run_record_only_ahead(memory_root) == 1
         log = subprocess.run(
-            ["git", "-C", str(memory_root), "log", "-1", "--format=%s"],
+            ["git", "-C", str(memory_root), "log", "-2", "--format=%s"],
             capture_output=True, text=True, check=True,
         ).stdout
         assert "nightly_harvest" in log
@@ -500,7 +504,8 @@ class TestScheduledWritesReachTheStore:
                 job_nightly_refresh(cfg)
 
         st = store.status(memory_root)
-        assert (st.dirty, st.ahead, st.behind) == (False, 0, 0)
+        assert (st.dirty, st.ahead, st.behind) == (False, 1, 0)
+        assert run_record_only_ahead(memory_root) == 1
 
     def test_a_scheduled_refresh_pulls_on_a_night_it_changed_nothing(
         self, daemon_config_with_store, tmp_path: Path
@@ -592,7 +597,8 @@ class TestPullBeforeScheduledWrites:
 
         assert seen and "Widget Factory ships on Fridays" in seen[0]
         st = store.status(memory_root)
-        assert (st.ahead, st.behind) == (0, 0), "the refresh should have pushed cleanly"
+        assert (st.ahead, st.behind) == (1, 0), "only the run record should be left to push"
+        assert run_record_only_ahead(memory_root) == 1
 
     def test_refresh_skips_rather_than_write_on_a_diverged_store(
         self, daemon_config_with_store, tmp_path

@@ -1563,7 +1563,7 @@ def _print_store_divergence(memory_root: Path) -> None:
     fast-forward either way, so every scheduled sync will fail until someone
     merges; that case is marked so it is not missed.
     """
-    from memsync.runlog import store_ahead_behind
+    from memsync.runlog import run_record_only_ahead, store_ahead_behind
 
     counts = store_ahead_behind(memory_root)
     if counts is None:
@@ -1572,6 +1572,9 @@ def _print_store_divergence(memory_root: Path) -> None:
     if ahead and behind:
         print(f"Store:         ⚠ DIVERGED: {ahead} ahead, {behind} behind upstream"
               " (syncs will fail until merged; see: memsync store)")
+    elif ahead and not behind and run_record_only_ahead(memory_root) == ahead:
+        print("Store:         in sync with upstream (as of last fetch) "
+              f"({ahead} run-record commit(s) pending push)")
     elif ahead or behind:
         print(f"Store:         {ahead} ahead, {behind} behind upstream (as of last fetch)")
     else:
@@ -2232,6 +2235,7 @@ def cmd_doctor(args: argparse.Namespace, config: Config) -> int:
         # Uses the last fetched state; doctor stays offline.
         if config.git_enabled:
             from memsync import store
+            from memsync.runlog import run_record_only_ahead
 
             st = store.status(memory_root)
             if st.is_repo and st.remote:
@@ -2240,6 +2244,11 @@ def cmd_doctor(args: argparse.Namespace, config: Config) -> int:
                         "Store in sync", False,
                         f"diverged: {st.ahead} local and {st.behind} remote commit(s) "
                         f"apart; rebase by hand in {memory_root}",
+                    ))
+                elif st.ahead and run_record_only_ahead(memory_root) == st.ahead:
+                    checks.append((
+                        "Store in sync", True,
+                        f"{st.ahead} run-record commit(s) to push with the next sync",
                     ))
                 elif st.ahead:
                     checks.append((
