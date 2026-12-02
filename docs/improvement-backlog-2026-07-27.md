@@ -136,6 +136,40 @@ memory, and a wrong entry is catchable the week it appears.
 
 ---
 
+## 7. Record why a run failed, not just that it failed (added 2026-12-01)
+
+**Why.** On 2026-12-01 the nightly harvest on an always-on host exited 1 after
+17 minutes. systemd kept the exit code. Nothing kept the reason: the user
+journal on that host is volatile, the daemon log stopped covering harvest when
+harvest moved to its own timer, and the wrapper that runs it logs somewhere
+memsync does not own. The failure was found by accident, a day later, while
+checking something else.
+
+The backend waterfall already produces the right text. When every backend
+fails, `LLMError` carries one line per backend saying why. That text reaches
+stderr and then disappears.
+
+**Approach.**
+
+1. Every scheduled or `--auto` run appends one record to a `runs.jsonl` in the
+   synced store: timestamp, machine, command, outcome (`ok`, `no_change`,
+   `failed`), duration, sessions processed, and on failure the exception class
+   plus the per-backend reasons, truncated. Same shape and `merge=union`
+   treatment as `usage.jsonl`, so every machine's failures land in one place.
+2. Never put transcript or memory content in a failure record. Reasons only.
+3. `memsync status` shows the last run per machine and its outcome;
+   `memsync doctor` fails its check when the most recent scheduled run on any
+   machine failed, or when no run has succeeded in 48 hours.
+4. Separately, on hosts that run memsync under systemd, document turning on a
+   persistent journal so unit-level failures (crash before Python starts, OOM
+   kill, timeout) survive a reboot too.
+
+**Effort.** Half a day for 1 to 3. **Done when** a failed overnight run can be
+explained the next morning from `memsync status` on any machine, without
+logging into the host that failed.
+
+---
+
 ## Considered and rejected
 
 **A second off-machine copy of the store history.** Raised, then withdrawn on
