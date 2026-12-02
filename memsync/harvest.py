@@ -7,9 +7,7 @@ import re
 from pathlib import Path
 
 # Single definition lives in config.py; re-exported here for existing importers.
-from memsync.config import default_codex_sessions_dir
-
-__all__ = ["default_codex_sessions_dir"]  # noqa: F401 (re-export)
+from memsync.config import default_codex_sessions_dir  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
