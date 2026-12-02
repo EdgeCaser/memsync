@@ -21,6 +21,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 
+from memsync.mdfence import FenceTracker
 from memsync.projection import Section, split_sections
 
 SOURCE_HOT = "hot"
@@ -100,15 +101,12 @@ def archive_sections(text: str) -> list[MemorySection]:
     """
     headings: list[tuple[int, int, str]] = []  # (line index, level, title)
     lines = text.splitlines()
-    in_fence = False
+    fence = FenceTracker()
     for index, line in enumerate(lines):
         # A "# comment" inside a fenced code block is not a heading. Archived
         # sessions often quote shell snippets, and splitting there would cut
         # a section in half.
-        if line.lstrip().startswith(("```", "~~~")):
-            in_fence = not in_fence
-            continue
-        if in_fence:
+        if fence.skip(line):
             continue
         match = _HEADING_RE.match(line)
         if match:

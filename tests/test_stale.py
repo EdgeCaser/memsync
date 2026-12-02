@@ -130,6 +130,38 @@ class TestScope:
         bullets = stale.scan_bullets(text)
         assert [body for _, _, body in bullets] == ["Gadget Line launch (2020-01-01)"]
 
+    def test_backtick_line_inside_tilde_fence_does_not_close_it(self):
+        """A ``` line inside a ~~~ block is content, not a closing fence. If it
+        closed the block, the '# example' after it would read as a heading and
+        end the constraints exclusion, leaking the constraint bullet below."""
+        text = (
+            "## Hard constraints\n"
+            "~~~markdown\n"
+            "```\n"
+            "# example\n"
+            "~~~\n"
+            "- Never skip the Widget Factory backup (2020-01-01)\n"
+            "\n"
+            "## Current projects\n"
+            "- Gadget Line launch (2020-01-01)\n"
+        )
+        bullets = stale.scan_bullets(text)
+        assert [body for _, _, body in bullets] == ["Gadget Line launch (2020-01-01)"]
+
+    def test_shorter_fence_does_not_close_longer_one(self):
+        text = (
+            "## Hard constraints\n"
+            "````\n"
+            "```\n"
+            "# example\n"
+            "````\n"
+            "- Never skip the Widget Factory backup (2020-01-01)\n"
+            "## Current projects\n"
+            "- Gadget Line launch (2020-01-01)\n"
+        )
+        bullets = stale.scan_bullets(text)
+        assert [body for _, _, body in bullets] == ["Gadget Line launch (2020-01-01)"]
+
     def test_exclusion_ends_at_next_same_level_heading(self):
         bullets = stale.scan_bullets(MEMORY)
         sections = {section for _, section, _ in bullets}

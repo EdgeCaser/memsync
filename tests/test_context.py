@@ -175,6 +175,20 @@ def test_archive_ignores_hash_lines_inside_code_fences():
     assert "Worked first time." in sections[0].body
 
 
+def test_archive_backtick_line_inside_tilde_fence_stays_in_fence():
+    text = (
+        "## Gadget Labs deploy\n"
+        "~~~markdown\n"
+        "```\n"
+        "# restart the sprocket service\n"
+        "~~~\n"
+        "Worked first time.\n"
+    )
+    sections = context.archive_sections(text)
+    assert [s.title for s in sections] == ["Gadget Labs deploy"]
+    assert "Worked first time." in sections[0].body
+
+
 def test_archive_sections_skip_empty_bodies():
     assert context.archive_sections("## Empty\n\n## Full\ntext\n") == [
         _sec("Full", "text")

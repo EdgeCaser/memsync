@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from memsync.mdfence import FenceTracker
+
 GIT_TIMEOUT_SECONDS = 15
 _SECONDS_PER_DAY = 86400
 
@@ -89,17 +91,14 @@ def scan_bullets(text: str) -> list[tuple[int, str, str]]:
     found: list[tuple[int, str, str]] = []
     section = _NO_SECTION
     excluded_level: int | None = None
-    in_fence = False
+    fence = FenceTracker()
 
     for number, raw in enumerate(text.split("\n"), start=1):
         line = raw.rstrip("\r")
         # A "# comment" inside a fenced code block is not a heading. Treating
         # it as one could end the Hard constraints exclusion early and report
         # constraint bullets as stale, which must never happen.
-        if line.lstrip().startswith(("```", "~~~")):
-            in_fence = not in_fence
-            continue
-        if in_fence:
+        if fence.skip(line):
             continue
         heading = _HEADING_RE.match(line)
         if heading:
