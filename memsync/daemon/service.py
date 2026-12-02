@@ -7,12 +7,13 @@ Supports:
   Windows — Task Scheduler ONLOGON task via schtasks
 
 IMPORTANT: systemd install requires root (sudo memsync daemon install).
-The unit file contains a placeholder for ANTHROPIC_API_KEY. After install,
-use 'systemctl edit memsync' to add the key in an override file rather than
-editing the unit file directly — override files survive package updates.
+The default LLM backends are CLI tools (claude, gemini) signed in under a
+user account, so the unit runs as the user who invoked sudo. Running as root
+would hide those logins and every backend but Ollama would fail.
 """
 from __future__ import annotations
 
+import os
 import platform
 import subprocess
 from pathlib import Path
@@ -24,10 +25,9 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart={memsync_bin} daemon start
+{user_line}ExecStart={memsync_bin} daemon start
 Restart=on-failure
 RestartSec=10
-Environment=ANTHROPIC_API_KEY=<set ANTHROPIC_API_KEY here>
 
 [Install]
 WantedBy=multi-user.target
@@ -93,14 +93,23 @@ def uninstall_service() -> None:
 
 def _install_systemd(memsync_bin: str) -> None:
     unit_path = Path("/etc/systemd/system/memsync.service")
-    unit_content = SYSTEMD_UNIT.format(memsync_bin=memsync_bin)
+    unit_content = render_systemd_unit(memsync_bin, os.environ.get("SUDO_USER", ""))
     unit_path.write_text(unit_content, encoding="utf-8")
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "enable", "memsync"], check=True)
     subprocess.run(["systemctl", "start", "memsync"], check=True)
     print(f"Service installed: {unit_path}")
-    print("Edit ANTHROPIC_API_KEY via: sudo systemctl edit memsync")
-    print("Then restart with: sudo systemctl restart memsync")
+    if "User=" not in unit_content:
+        print(
+            "Warning: service runs as root, so it can't see your claude/gemini CLI logins.\n"
+            "Add 'User=<you>' with: sudo systemctl edit memsync"
+        )
+
+
+def render_systemd_unit(memsync_bin: str, user: str) -> str:
+    """Build the systemd unit, running as `user` when one is given."""
+    user_line = f"User={user}\n" if user and user != "root" else ""
+    return SYSTEMD_UNIT.format(memsync_bin=memsync_bin, user_line=user_line)
 
 
 def _install_launchd(memsync_bin: str) -> None:

@@ -22,7 +22,7 @@ memsync solves this by:
 
 1. Storing one canonical memory file in your cloud sync folder (OneDrive, iCloud, Google Drive)
 2. Keeping `~/.claude/CLAUDE.md` in sync with that file automatically
-3. Using the Claude API to update the memory file — either by reading your session transcript directly, or by merging notes you provide
+3. Using an AI model you already have (Claude Code, Gemini CLI, or a local Ollama model) to update the memory file, either by reading your session transcript directly, or by merging notes you provide
 
 After a session, run `memsync harvest` and memsync reads what happened and updates the memory file itself. Or install the daemon and it does this automatically every night — no commands needed at all.
 
@@ -32,7 +32,7 @@ After a session, run `memsync harvest` and memsync reads what happened and updat
 
 - A computer running macOS, Windows, or Linux
 - Python 3.11 or newer
-- An Anthropic API key
+- Claude Code installed and signed in with a Pro or Max subscription (or the Gemini CLI, or Ollama). No API key is needed.
 - One of: OneDrive, iCloud Drive, or Google Drive (or any folder you can specify manually)
 
 The sections below walk you through each prerequisite.
@@ -77,52 +77,32 @@ confirm.
 
 ---
 
-## Step 2 — Get an Anthropic API key
+## Step 2: Make sure Claude Code is signed in
 
-memsync uses the Claude API to update your memory file. You need an API key to
-authenticate with Anthropic's servers.
+memsync doesn't call a paid API. It runs the AI tools you already use, as a subprocess,
+and those tools bill against your existing subscription.
 
-1. Go to [console.anthropic.com](https://console.anthropic.com) and sign in or
-   create an account.
-2. In the left sidebar, click **API Keys**.
-3. Click **Create Key**, give it a name like "memsync", and copy the key. It starts
-   with `sk-ant-...`.
+By default it tries these in order and uses the first one that works:
 
-Keep this key somewhere safe. You won't be able to see it again on the Anthropic website.
+1. **Claude Code** (`claude`), signed in with a Pro or Max subscription
+2. **Gemini CLI** (`gemini`), signed in with your Google account
+3. **Ollama**, a model running locally on your machine
 
-### Storing the API key
-
-The recommended way is to store it in memsync's config file. After you run `memsync init`
-in Step 4, run this:
+You only need one. If you use Claude Code already, you're set. Check that it works
+from a terminal:
 
 ```bash
-memsync config set api_key sk-ant-your-key-here
+claude --version
 ```
 
-memsync saves the key in its config file (`~/.config/memsync/config.toml` on Mac/Linux,
-`%APPDATA%\memsync\config.toml` on Windows). It's stored on your machine only, not in
-your cloud sync folder or any code.
-
-**Alternative: environment variable**
-
-You can also set `ANTHROPIC_API_KEY` as a shell environment variable if you prefer.
-memsync will use it as a fallback when no key is set in config.
-
-**Mac / Linux** — add to `~/.zshrc` or `~/.bashrc`:
-```
-export ANTHROPIC_API_KEY="sk-ant-your-key-here"
-```
-
-**Windows (PowerShell):**
-```powershell
-[System.Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", "sk-ant-your-key-here", "User")
-```
+If that prints a version number, you're ready. If not, install Claude Code from
+[claude.ai/code](https://claude.ai/code) and sign in once by running `claude`.
 
 ---
 
-## Step 3 — Install memsync
+## Step 3: Install memsync
 
-With Python installed and your API key set, installing memsync is one command:
+With Python and Claude Code ready, installing memsync is one command:
 
 ```bash
 pip install memsync
@@ -496,17 +476,18 @@ memsync refresh --file my-notes.txt
 echo "Switched to the new deploy pipeline, everything works" | memsync refresh
 ```
 
-### Track API usage and cost
+### Track model usage
 
-memsync logs every API call it makes. To see a summary across all your machines:
+memsync logs every model call it makes. To see a summary across all your machines:
 
 ```bash
 memsync usage
 ```
 
-This shows total calls, token counts, estimated cost, and a breakdown by machine. The
-log lives in your cloud folder so it accumulates across devices. Typical usage is
-around $3–10/month.
+This shows total calls, token counts, and a breakdown by machine. The log lives in
+your cloud folder so it accumulates across devices. The cost column is what those
+tokens would cost at public API rates; with the default backends you aren't charged
+per token, so treat it as a size gauge.
 
 ---
 
@@ -521,7 +502,7 @@ On each new machine, you just need to:
 2. Install memsync: `pip install memsync`
 3. Run `memsync init` — it will find the same cloud folder, which already has
    `GLOBAL_MEMORY.md` in it
-4. Store your API key: `memsync config set api_key sk-ant-your-key-here`
+4. Make sure Claude Code (or another backend) is installed and signed in there too
 
 That's it. The memory file already exists; init just wires up the local link.
 
@@ -563,25 +544,20 @@ Then run `memsync status` to confirm it's found.
 
 ---
 
-### "API key" shows ✗ in memsync doctor
+### "LLM / waterfall" shows ✗ in memsync doctor
 
-The API key isn't configured. The simplest fix:
-
-```bash
-memsync config set api_key sk-ant-your-key-here
-```
-
-Then run `memsync doctor` again to confirm. If you'd rather use an environment variable,
-see Step 2 for platform-specific instructions.
+None of the backends in your chain could be found. Usually Claude Code isn't on your
+PATH, or isn't signed in. Run `claude --version`; if that fails, install Claude Code
+and run `claude` once to sign in. Then run `memsync doctor` again.
 
 ---
 
-### "Error: API request failed"
+### "All LLM backends failed"
 
-Usually means the API key is wrong or has been revoked. Check it at
-[console.anthropic.com](https://console.anthropic.com) under API Keys.
-
-If the key is correct, check your internet connection.
+Each backend in the chain was tried and none answered. The lines after the message
+say why for each one. Common causes: Claude Code signed out, a subscription usage
+limit reached, or no internet connection. Fix the first backend in the list and
+retry.
 
 ---
 

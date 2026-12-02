@@ -490,10 +490,9 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart={memsync_bin} daemon start
+{user_line}ExecStart={memsync_bin} daemon start
 Restart=on-failure
 RestartSec=10
-Environment=ANTHROPIC_API_KEY={api_key_placeholder}
 
 [Install]
 WantedBy=multi-user.target
@@ -551,16 +550,13 @@ def uninstall_service() -> None:
 
 def _install_systemd(memsync_bin: str) -> None:
     unit_path = Path("/etc/systemd/system/memsync.service")
-    unit_content = SYSTEMD_UNIT.format(
-        memsync_bin=memsync_bin,
-        api_key_placeholder="<set ANTHROPIC_API_KEY here>",
-    )
+    # Runs as the sudo-invoking user so CLI backend logins (claude, gemini) are visible.
+    unit_content = render_systemd_unit(memsync_bin, os.environ.get("SUDO_USER", ""))
     unit_path.write_text(unit_content)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "enable", "memsync"], check=True)
     subprocess.run(["systemctl", "start", "memsync"], check=True)
     print(f"Service installed: {unit_path}")
-    print("Set ANTHROPIC_API_KEY in the unit file, then: systemctl restart memsync")
 
 
 def _install_launchd(memsync_bin: str) -> None:
@@ -741,11 +737,11 @@ def generate_digest(memory_root: Path, config: Config) -> str:
 
 ## Pitfalls specific to the daemon
 
-### API key in systemd unit file
-The systemd unit template includes a placeholder for `ANTHROPIC_API_KEY`.
-Storing secrets in unit files is not ideal — they're world-readable by default.
-Document that users should use `systemctl edit memsync` to add the key in an
-override file, or use a secrets manager. Do not store keys in the repo.
+### The service must run as the user who owns the CLI logins
+The default backends (claude_code, gemini_cli) are CLI tools signed in under a
+user account. A unit with no `User=` runs as root and cannot see those logins,
+so every backend except Ollama fails. The unit therefore sets `User=` from
+`SUDO_USER`. No API key belongs in the unit file; memsync does not need one.
 
 ### Flask in production
 The Flask dev server (`app.run()`) is fine for local network use on a Pi.
