@@ -59,6 +59,36 @@ class TestClaudeCodeBackend:
         assert "--strict-mcp-config" in cmd
         assert "--mcp-config" not in cmd
 
+    def test_no_session_persistence_flag_is_passed(self):
+        """
+        memsync's own merge/harvest prompts must not be written as Claude Code
+        transcripts. Without --no-session-persistence the CLI saves each call to
+        ~/.claude/projects, and `memsync harvest` later sweeps that directory as
+        user work, so memsync's prompts would be ingested back into memory as if
+        the user had said them (self-ingestion). The fake path never launches a
+        real process: subprocess.run is mocked, and if the mock were bypassed the
+        nonexistent binary would fail the call instead of running claude.
+        """
+        captured: dict = {}
+
+        class Result:
+            returncode = 0
+            stdout = b"ok"
+            stderr = b""
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            return Result()
+
+        fake_path = "/nonexistent/fake-claude-for-test"
+        with patch("memsync.llm._resolve_cli_path", return_value=fake_path):
+            with patch("memsync.llm.subprocess.run", side_effect=fake_run) as mocked_run:
+                _call_claude_code("SYSTEM", "USER", "", Config())
+
+        assert mocked_run.call_count == 1
+        assert "cmd" in captured
+        assert "--no-session-persistence" in captured["cmd"]
+
 
 class TestStderrExcerpt:
     """
@@ -115,6 +145,35 @@ class TestCodexBackend:
         assert result["text"] == "ok"
         # Scheduled cycles run detached, so the child CLI must not flash a window.
         assert "creationflags" in captured["kwargs"]
+
+    def test_ephemeral_flag_is_passed(self):
+        """
+        memsync's own codex calls must not leave a rollout in ~/.codex/sessions.
+        The Codex harvest sweeps that directory as user work, so without --ephemeral
+        memsync's prompts would be ingested back into memory as if the user wrote
+        them (self-ingestion). The fake path never launches a real process:
+        subprocess.run is mocked, and if the mock were bypassed the nonexistent
+        binary would fail the call instead of running codex.
+        """
+        captured: dict = {}
+
+        class Result:
+            returncode = 0
+            stdout = b"ok"
+            stderr = b""
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            return Result()
+
+        fake_path = "/nonexistent/fake-codex-for-test"
+        with patch("memsync.llm._resolve_cli_path", return_value=fake_path):
+            with patch("memsync.llm.subprocess.run", side_effect=fake_run) as mocked_run:
+                _call_codex("SYSTEM", "USER", "", Config())
+
+        assert mocked_run.call_count == 1
+        assert "cmd" in captured
+        assert "--ephemeral" in captured["cmd"]
 
 
 class TestNoWindowKwargs:
