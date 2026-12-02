@@ -28,6 +28,11 @@ BACKEND_HARVEST_CHUNK_FIELDS = {
 }
 
 
+def default_codex_sessions_dir() -> Path:
+    """$CODEX_HOME/sessions, falling back to ~/.codex/sessions. Resolved per call."""
+    return Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser() / "sessions"
+
+
 def normalize_backend_name(name: str) -> str:
     """Map user-facing backend aliases onto internal backend keys."""
     return BACKEND_ALIASES.get(name, name)
@@ -209,8 +214,7 @@ class DaemonConfig:
         roots = _expand_roots(self.harvest_codex_sessions_dir)
         if roots:
             return roots
-        codex_home = os.environ.get("CODEX_HOME") or "~/.codex"
-        return [Path(codex_home).expanduser() / "sessions"]
+        return [default_codex_sessions_dir()]
 
 
 @dataclass

@@ -2,19 +2,18 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import platform
 import re
 from pathlib import Path
 
+# Single definition lives in config.py; re-exported here for existing importers.
+from memsync.config import default_codex_sessions_dir
+
+__all__ = ["default_codex_sessions_dir"]  # noqa: F401 (re-export)
+
 logger = logging.getLogger(__name__)
 
 CLAUDE_PROJECTS_DIR = Path("~/.claude/projects").expanduser()
-
-
-def default_codex_sessions_dir() -> Path:
-    """$CODEX_HOME/sessions, falling back to ~/.codex/sessions. Resolved per call."""
-    return Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser() / "sessions"
 
 
 # Separator used between turns in the in-memory transcript string.
