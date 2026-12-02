@@ -113,5 +113,5 @@ About 120 lines in `harvest.py`, 40 in config, around 30 net in `cli.py` and `sc
 ## Decisions (2026-10-26)
 
 1. `<send_user_message_question_reply>` is unwrapped: the outer tags go, the text inside is kept as a user turn.
-2. `# ROLE` is injected (Ian doesn't set it). Dropped with the other header parts.
-3. `harvest_codex` ships off by default for other users. On Ian's PC it gets turned on and a harvest runs by hand straight after setup, rather than waiting for the nightly job.
+2. `# ROLE` is injected (the maintainer does not set it). Dropped with the other header parts.
+3. `harvest_codex` ships off by default for other users. On the maintainer's machine it gets turned on and a harvest runs by hand straight after setup, rather than waiting for the nightly job.
