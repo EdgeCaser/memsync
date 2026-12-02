@@ -1037,6 +1037,25 @@ class TestListCodexSessions:
         _write_rollout(tmp_path / _rollout_name("04"), _EXEC_META, [])
         assert list_codex_sessions(tmp_path) == [keep]
 
+    def test_skips_exec_runs_started_through_codex_desktop(self, tmp_path):
+        # Scripted runs launched via Codex Desktop: originator is not
+        # "codex_exec", so only the source tells them apart from a conversation.
+        keep = _write_rollout(tmp_path / _rollout_name("01"), _INTERACTIVE_META, [])
+        _write_rollout(
+            tmp_path / _rollout_name("02"),
+            {"id": "t-d", "source": "exec", "originator": "Codex Desktop"},
+            [],
+        )
+        assert list_codex_sessions(tmp_path) == [keep]
+
+    def test_keeps_cli_and_skips_unknown_sources(self, tmp_path):
+        cli = _write_rollout(
+            tmp_path / _rollout_name("01"), {"id": "t-c", "source": "cli"}, []
+        )
+        _write_rollout(tmp_path / _rollout_name("02"), {"id": "t-m", "source": "mcp"}, [])
+        _write_rollout(tmp_path / _rollout_name("03"), {"id": "t-n"}, [])
+        assert list_codex_sessions(tmp_path) == [cli]
+
     def test_skips_missing_empty_and_malformed_first_line(self, tmp_path):
         keep = _write_rollout(tmp_path / _rollout_name("01"), _INTERACTIVE_META, [])
         (tmp_path / _rollout_name("02")).write_text("", encoding="utf-8")
